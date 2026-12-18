@@ -112,6 +112,21 @@ APK 目前使用 repo 內固定的除錯金鑰簽章（`app/android/app/ci-debug
 5. 之後請人把 `ci-debug.keystore` 從 repo 移除、並拿掉 `build.gradle.kts` 的除錯金鑰 fallback，避免日後誤用
 6. 換金鑰後第一次更新需要先移除舊版 App 再安裝（簽章不同不能覆蓋）
 
+## data 分支體積成長（價格快取）
+
+每小時分析的結果以一般 commit 存進 `data` 分支（可回滾上一版資料），歷史會隨時間累積。
+其中價格快取（`state/prices_cache/`，每檔股票一個檔案）是體積成長的主要來源，已做兩項減緩：
+
+- 每檔一個檔案：該檔價格沒變的時段（例如台股休市時段的美股時段）不會產生新內容，git 不會新增資料
+- 價格數值四捨五入到小數 4 位，縮小每個檔案
+
+仍建議偶爾留意 repo 體積（GitHub 建議 repo 小於 1 GB）。若成長變得明顯，兩個進一步選項（都需要改 workflow 檔，請在瀏覽器或本機改，不要只靠自動化工具）：
+
+1. 把價格快取改存 GitHub Actions cache（`actions/cache`），不進 `data` 分支；代價是 cache 有保存期限與容量上限，被清掉時下一次執行要重新抓一年股價（功能不受影響，只是慢一點）
+2. 定期把 `data` 分支歷史壓縮成最近 N 個 commit；代價是超過 N 版的資料無法回滾
+
+目前選擇保留可回滾的一般 commit 加上上述減緩措施，尚未啟用這兩個選項。
+
 ## GitHub Actions 用量
 
 公開 repo 的 GitHub Actions 分鐘數免費且不限量；私人 repo 每月有 2,000 分鐘免費額度。
