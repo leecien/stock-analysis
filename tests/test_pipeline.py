@@ -43,8 +43,10 @@ def test_consensus():
         "claude": {"us": {"stance": "bullish"}, "tw": {"stance": "neutral"}, "stocks": [{"symbol": "NVDA", "stance": "bullish"}]},
         "gemini": {"us": {"stance": "bullish"}, "tw": {"stance": "bearish"}, "stocks": [{"symbol": "NVDA", "stance": "bearish"}]},
     })
-    assert c["us"] == {"stance": "bullish", "agreement": 1.0, "votes": {"claude": "bullish", "gemini": "bullish"}}
+    assert c["us"] == {"stance": "bullish", "agreement": 1.0, "votes": {"claude": "bullish", "gemini": "bullish"}, "tie": False}
     assert c["NVDA"]["agreement"] == 0.5
+    # 平手時 stance 降為 neutral 並標記 tie，不能假裝是第一家的立場
+    assert c["NVDA"]["stance"] == "neutral" and c["NVDA"]["tie"] is True
 
 
 class _FakeMessages:
@@ -95,7 +97,9 @@ def test_openai_provider_request_shape(monkeypatch):
     data, u = p.generate_json(tier="deep", system="s", user="u", schema=report_schema(True))
     assert data == {"ok": True}
     assert calls[0]["model"] == "gpt-5-mini" and calls[0]["reasoning_effort"] == "low"
-    assert calls[0]["response_format"] == {"type": "json_object"}
+    rf = calls[0]["response_format"]
+    assert rf["type"] == "json_schema" and rf["json_schema"]["strict"] is True
+    assert rf["json_schema"]["schema"]["additionalProperties"] is False
     assert u.input_tokens == 60 and u.cache_read_tokens == 40 and u.output_tokens == 20
 
 

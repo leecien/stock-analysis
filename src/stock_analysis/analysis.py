@@ -11,7 +11,7 @@ import json
 import logging
 from collections import Counter
 
-from .ai.base import AIError, AIProvider
+from .ai.base import AIError, AIProvider, coerce_int, coerce_str_list
 from .themes import ThemeIndex
 
 log = logging.getLogger(__name__)
@@ -137,13 +137,74 @@ def ai_report(provider: AIProvider, ctx: dict, index: ThemeIndex, deep: bool) ->
         tier="deep" if deep else "fast", system=system, user=user,
         schema=report_schema(deep), max_tokens=16000,
     )
-    for k in ("us", "tw"):
-        data[k]["confidence"] = max(0, min(100, int(data[k].get("confidence", 50))))
-    for p in data.get("predictions", []):
-        p["confidence"] = max(0, min(100, int(p.get("confidence", 50))))
-    data["by"] = provider.name
-    data["model"] = usage.model
-    return data, [usage]
+    return _validate_report(data, index, provider.name, usage.model), [usage]
+
+
+def _validate_view(v) -> dict:
+    if not isinstance(v, dict):
+        v = {}
+    stance = v.get("stance") if v.get("stance") in STANCES else "neutral"
+    return {
+        "stance": stance,
+        "confidence": max(0, min(100, coerce_int(v.get("confidence"), 50))),
+        "summary": str(v.get("summary") or ""),
+        "drivers": coerce_str_list(v.get("drivers"), 6),
+        "risks": coerce_str_list(v.get("risks"), 6),
+    }
+
+
+def _validate_report(data: dict, index: ThemeIndex, by: str, model: str) -> dict:
+    """AI 報告驗證層：缺欄位/型別錯誤/白名單外的值都降級成安全預設，不讓整份報告崩潰。"""
+    if not isinstance(data, dict):
+        data = {}
+    out = {
+        "headline": str(data.get("headline") or ""),
+        "us": _validate_view(data.get("us")),
+        "tw": _validate_view(data.get("tw")),
+    }
+    themes = []
+    if isinstance(data.get("themes"), list):
+        for t in data["themes"]:
+            if isinstance(t, dict) and t.get("id") in index.themes:
+                stance = t.get("stance") if t.get("stance") in STANCES else "neutral"
+                themes.append({"id": t["id"], "stance": stance, "reason": str(t.get("reason") or "")})
+    out["themes"] = themes
+    stocks = []
+    if isinstance(data.get("stocks"), list):
+        for s in data["stocks"]:
+            if isinstance(s, dict) and s.get("symbol") in index.symbol_names:
+                stance = s.get("stance") if s.get("stance") in STANCES else "neutral"
+                stocks.append({"symbol": s["symbol"], "stance": stance, "reason": str(s.get("reason") or "")})
+    out["stocks"] = stocks
+    out["alerts"] = []
+    if isinstance(data.get("alerts"), list):
+        for a in data["alerts"]:
+            if isinstance(a, dict) and str(a.get("title") or "").strip():
+                level = a.get("level") if a.get("level") in ("info", "warning", "critical") else "info"
+                out["alerts"].append({"level": level, "title": str(a["title"]), "body": str(a.get("body") or "")})
+    preds = []
+    if isinstance(data.get("predictions"), list):
+        for p in data["predictions"]:
+            if not isinstance(p, dict) or not p.get("target"):
+                continue
+            direction = p.get("direction") if p.get("direction") in ("up", "down", "flat") else "flat"
+            preds.append({
+                "target": str(p["target"]),
+                "horizon_days": max(1, min(60, coerce_int(p.get("horizon_days"), 5))),
+                "direction": direction,
+                "confidence": max(0, min(100, coerce_int(p.get("confidence"), 50))),
+                "rationale": str(p.get("rationale") or ""),
+            })
+    out["predictions"] = preds
+    outlook = data.get("outlook") if isinstance(data.get("outlook"), dict) else {}
+    out["outlook"] = {
+        "short_term": str(outlook.get("short_term") or ""),
+        "medium_term": str(outlook.get("medium_term") or ""),
+    }
+    out["historical_view"] = str(data.get("historical_view") or "")
+    out["by"] = by
+    out["model"] = model
+    return out
 
 
 # ---------------- 規則式（模擬 AI） ----------------
@@ -262,8 +323,12 @@ def make_report(provider: AIProvider, ctx_ai: dict, ctx_raw: dict, index: ThemeI
     except AIError as e:
         log.warning("%s 分析失敗，改用規則式：%s", provider.name, e)
         r = rule_report(ctx_raw, index, deep)
+        # 降級報告仍歸屬該 provider（預測準確率不能記到 mock 頭上），並標記 fallback
+        r["by"] = provider.name
+        r["model"] = provider.model_for("deep" if deep else "fast")
+        r["fallback"] = True
         r["fallback_reason"] = str(e)
-        return r, []
+        return r, [e.usage] if e.usage is not None else []
 
 
 def consensus(reports: dict[str, dict]) -> dict:
@@ -278,6 +343,10 @@ def consensus(reports: dict[str, dict]) -> dict:
     out = {}
     for t, votes in targets.items():
         c = Counter(v for _, v in votes)
-        stance, n = c.most_common(1)[0]
-        out[t] = {"stance": stance, "agreement": round(n / len(votes), 2), "votes": dict(votes)}
+        ranked = c.most_common()
+        stance, n = ranked[0]
+        tie = len(ranked) > 1 and ranked[1][1] == n
+        if tie:
+            stance = "neutral"  # 平手不能假裝是第一家的立場
+        out[t] = {"stance": stance, "agreement": round(n / len(votes), 2), "votes": dict(votes), "tie": tie}
     return out

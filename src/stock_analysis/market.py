@@ -33,7 +33,8 @@ def snapshot(symbol: str, name: str, df: pd.DataFrame, series_len: int = 60) -> 
         score += 1 if last > s20.iloc[-1] else -1
     if not math.isnan(s60.iloc[-1]) and not math.isnan(s20.iloc[-1]):
         score += 1 if s20.iloc[-1] > s60.iloc[-1] else -1
-    score += 1 if m["hist"].iloc[-1] > 0 else -1
+    if len(close) >= 35:  # MACD 暖機期（<35 根）的 hist 不可靠，不計分
+        score += 1 if m["hist"].iloc[-1] > 0 else -1
     rv = r.iloc[-1]
     if not math.isnan(rv):
         if rv > 75:

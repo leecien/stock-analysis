@@ -28,17 +28,6 @@ def normalize_symbol(symbol: str) -> str:
     return symbol
 
 
-def fetch_history(symbol: str, period: str = "1y", interval: str = "1d") -> pd.DataFrame:
-    """抓取單一股票歷史股價。"""
-    import yfinance as yf
-
-    ticker = normalize_symbol(symbol)
-    df = yf.Ticker(ticker).history(period=period, interval=interval, auto_adjust=True)
-    if df.empty:
-        raise ValueError(f"找不到 {ticker} 的資料")
-    return _clean(df)
-
-
 def _clean(df: pd.DataFrame) -> pd.DataFrame:
     df = df[[c for c in FIELDS if c in df.columns]].copy()
     df = df.dropna(subset=["Close"])
@@ -92,14 +81,54 @@ def demo_history(symbol: str, days: int = 400, end: pd.Timestamp | None = None) 
     )
 
 
+CACHE_KEEP_BARS = 260  # 每檔快取保留約一年日線（SMA60/MACD 暖機綽綽有餘）
+
+
+def _df_to_cache(df: pd.DataFrame) -> dict:
+    df = df.tail(CACHE_KEEP_BARS)
+    return {
+        "dates": [d.strftime("%Y-%m-%d") for d in df.index],
+        **{f: [None if pd.isna(v) else float(v) for v in df[f]] if f in df else [] for f in FIELDS},
+    }
+
+
+def _df_from_cache(entry: dict) -> pd.DataFrame | None:
+    try:
+        dates = entry["dates"]
+        if not dates:
+            return None
+        data = {f: entry.get(f) or [None] * len(dates) for f in FIELDS}
+        df = pd.DataFrame(data, index=pd.to_datetime(dates))
+        return _clean(df)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _merge_bars(old: pd.DataFrame | None, new: pd.DataFrame) -> pd.DataFrame:
+    if old is None or old.empty:
+        return new.tail(CACHE_KEEP_BARS)
+    merged = pd.concat([old, new])
+    return _clean(merged).tail(CACHE_KEEP_BARS)
+
+
 def load_prices(
-    symbols: list[str], period: str = "1y", start: str | None = None, demo: bool = False
+    symbols: list[str], period: str = "1y", start: str | None = None, demo: bool = False,
+    store=None, fetcher=None,
 ) -> tuple[dict[str, pd.DataFrame], bool]:
-    """抓股價；demo=True 或網路抓不到時用示範資料。回傳 (資料, 是否為示範資料)。"""
+    """抓股價；demo=True 或網路抓不到時用示範資料。回傳 (資料, 是否為示範資料)。
+
+    store 有給且非 start 模式（每小時流程）時用價格快取：每檔存最近 260 根，
+    每小時只抓最近 7 天 append 合併，快取缺的代號才抓 280 天。
+    fetcher 可注入假抓取函式（測試用），簽名同 fetch_many。
+    """
     symbols = sorted({normalize_symbol(s) for s in symbols})
+    fetch = fetcher or fetch_many
     if not demo:
         try:
-            data = fetch_many(symbols, period=period, start=start)
+            if store is not None and not start:
+                data = _load_with_cache(symbols, store, fetch)
+            else:
+                data = fetch(symbols, period=period, start=start)
             if data:
                 missing = set(symbols) - set(data)
                 if missing:
@@ -112,3 +141,28 @@ def load_prices(
     if start:
         days = max(60, len(pd.bdate_range(start=start, end=pd.Timestamp.today())))
     return {s: demo_history(s, days=days) for s in symbols}, True
+
+
+def _load_with_cache(symbols: list[str], store, fetch) -> dict[str, pd.DataFrame]:
+    cache = store.load_state("prices_cache", {"symbols": {}})
+    entries = cache.get("symbols", {}) if isinstance(cache, dict) else {}
+    cached: dict[str, pd.DataFrame] = {}
+    for s in symbols:
+        if s in entries:
+            df = _df_from_cache(entries[s])
+            if df is not None and len(df) >= 30:
+                cached[s] = df
+    today = pd.Timestamp.today().normalize()
+    need_full = [s for s in symbols if s not in cached]
+    out: dict[str, pd.DataFrame] = {}
+    if cached:
+        fresh = fetch(sorted(cached), start=(today - pd.Timedelta(days=7)).strftime("%Y-%m-%d"))
+        for s, old in cached.items():
+            out[s] = _merge_bars(old, fresh[s]) if s in fresh else old
+    if need_full:
+        full = fetch(need_full, start=(today - pd.Timedelta(days=280)).strftime("%Y-%m-%d"))
+        for s, df in full.items():
+            out[s] = df.tail(CACHE_KEEP_BARS)
+    if out:
+        store.save_state("prices_cache", {"symbols": {s: _df_to_cache(df) for s, df in out.items()}})
+    return out

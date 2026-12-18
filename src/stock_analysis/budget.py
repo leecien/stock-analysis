@@ -18,20 +18,42 @@ class Budget:
         self.limit_twd = float(cfg.get("budget.monthly_twd", 600))
         self.rate = float(cfg.get("budget.usd_to_twd", 32))
         self.pricing = cfg.get("ai.pricing", {}) or {}
-        months = state.get("months", {})
+        months = state.get("months", {}) if isinstance(state, dict) else {}
+        if not isinstance(months, dict):
+            log.warning("budget state 的 months 型別錯誤（%s），重置為空", type(months).__name__)
+            months = {}
         self.months = months
-        self.cur = months.setdefault(self.month, {"usd": 0.0, "calls": 0, "by_model": {}})
+        cur = months.get(self.month)
+        if not isinstance(cur, dict) or not isinstance(cur.get("by_model"), dict):
+            cur = {"usd": 0.0, "calls": 0, "by_model": {}}
+            months[self.month] = cur
+        self.cur = cur
+
+    def _fallback_price(self) -> dict | None:
+        """pricing 缺失時的保守價：取現有定價中 input+output 最高者。"""
+        best = None
+        for p in self.pricing.values():
+            if isinstance(p, dict) and (best is None or float(p.get("input", 0)) + float(p.get("output", 0))
+                                         > float(best.get("input", 0)) + float(best.get("output", 0))):
+                best = p
+        return best
 
     def cost_usd(self, u: Usage) -> float:
+        if u.provider == "mock" or u.model in ("rule-based", ""):
+            return 0.0
         p = self.pricing.get(u.model)
         if not p:
-            log.warning("模型 %s 沒有設定價格（config/settings.yaml 的 ai.pricing），花費以 0 計算", u.model)
-            return 0.0
+            p = self._fallback_price()
+            if not p:
+                log.warning("模型 %s 沒有設定價格且 ai.pricing 為空，花費以 0 計算", u.model)
+                return 0.0
+            log.warning("模型 %s 沒有設定價格（config/settings.yaml 的 ai.pricing），改用最高價保守計費", u.model)
         inp, out = float(p.get("input", 0)), float(p.get("output", 0))
         cr = float(p.get("cache_read", inp * 0.1))
+        cw_mult = float(p.get("cache_write_mult", 1.25))
         return (
             u.input_tokens * inp
-            + u.cache_write_tokens * inp * 1.25
+            + u.cache_write_tokens * inp * cw_mult
             + u.cache_read_tokens * cr
             + u.output_tokens * out
         ) / 1_000_000
