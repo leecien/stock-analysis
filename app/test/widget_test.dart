@@ -20,6 +20,8 @@ HistoryData _demoHistory() =>
     HistoryData.fromJson(jm(jsonDecode(File('assets/demo/history.json').readAsStringSync())));
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  reliabilityTests();
   test('示範資料可以完整解析', () {
     final latest = Latest.fromJson(jm(jsonDecode(File('assets/demo/latest.json').readAsStringSync())));
     expect(latest.us.indices, isNotEmpty);
@@ -142,5 +144,85 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: p.runtimeType.toString());
     }
+  });
+}
+
+
+void reliabilityTests() {
+  group('資料驗證與快取防禦', () {
+    test('latestValidationError 擋下壞結構', () {
+      expect(latestValidationError({}), isNotNull);
+      expect(latestValidationError({'schema_version': 1, 'markets': {}}), isNotNull);
+      final good = {
+        'schema_version': 1,
+        'markets': {
+          'us': {'indices': [{'symbol': '^GSPC'}]},
+          'tw': {'indices': [{'symbol': '^TWII'}]},
+        },
+      };
+      expect(latestValidationError(good), isNull);
+    });
+
+    test('stableHash 跨呼叫一致且不同字串不同值', () {
+      expect(stableHash('alert-1'), stableHash('alert-1'));
+      expect(stableHash('alert-1'), isNot(stableHash('alert-2')));
+    });
+
+    test('cacheKey 依來源不同', () {
+      final a = AppSettings(source: DataSource.github, ghRepo: 'a');
+      final b = AppSettings(source: DataSource.github, ghRepo: 'b');
+      expect(DataService.cacheKey(a, 'latest'), isNot(DataService.cacheKey(b, 'latest')));
+    });
+
+    test('抓到壞 JSON 時退回好快取、不覆寫', () async {
+      SharedPreferences.setMockInitialValues({});
+      final s = AppSettings(source: DataSource.github);
+      final goodBody = '{"schema_version":1,"markets":{"us":{"indices":[{}]},"tw":{"indices":[{}]}}}';
+      final first = await DataService.load(s, 'latest', fetchOverride: () async => goodBody);
+      expect(first.fromCache, isFalse);
+      final second = await DataService.load(s, 'latest', fetchOverride: () async => '{"schema_version":1}');
+      expect(second.fromCache, isTrue);
+      expect(second.body, goodBody);
+    });
+
+    test('Token 讀取失敗時 fetchRemote 拋出 Token 例外、不退成匿名請求', () async {
+      final s = AppSettings(source: DataSource.github, ghTokenLoadFailed: true);
+      await expectLater(
+        DataService.fetchRemote(s, 'latest'),
+        throwsA(predicate((e) => '$e'.contains('Token'))),
+      );
+    });
+
+    test('曾設定 Token 但讀不到時 ghTokenLoadFailed=true', () async {
+      // 測試環境安全儲存 plugin 不可用會拋例外（程式碼已 catch），且無 legacy Token 可遷移
+      SharedPreferences.setMockInitialValues({'ghTokenConfigured': true});
+      final s = await AppSettings.load();
+      expect(s.ghToken, isEmpty);
+      expect(s.ghTokenLoadFailed, isTrue);
+    });
+
+    test('未設定過 Token 時 ghTokenLoadFailed=false（公開 repo 可匿名）', () async {
+      SharedPreferences.setMockInitialValues({});
+      final s = await AppSettings.load();
+      expect(s.ghToken, isEmpty);
+      expect(s.ghTokenLoadFailed, isFalse);
+    });
+
+    test('legacy Token 遷移時補寫 ghTokenConfigured 且不算讀取失敗', () async {
+      SharedPreferences.setMockInitialValues({'ghToken': 'legacy-token'});
+      final s = await AppSettings.load();
+      expect(s.ghToken, 'legacy-token');
+      expect(s.ghTokenLoadFailed, isFalse);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('ghTokenConfigured'), isTrue);
+    });
+
+    test('timeAgo 日期型用日曆日、未來時間顯示時刻', () {
+      final today = DateTime.now();
+      final iso = '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+      expect(timeAgo(iso), '今天');
+      final future = DateTime.now().toUtc().add(const Duration(hours: 2)).toIso8601String();
+      expect(timeAgo(future), isNot('剛剛'));
+    });
   });
 }

@@ -9,7 +9,7 @@ import 'settings_page.dart';
 /// 每個分頁共用的 AppBar 按鈕：警示、設定
 List<Widget> commonActions(BuildContext context) {
   final st = AppScope.of(context);
-  final n = st.latest?.alerts.where((a) => a.level != 'info').length ?? 0;
+  final n = st.unreadAlertCount;
   return [
     IconButton(
       tooltip: '警示',

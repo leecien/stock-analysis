@@ -48,7 +48,19 @@ String fmtPct(double? v, {int digits = 2}) => v == null ? '-' : '${v > 0 ? '+' :
 String timeAgo(String isoStr) {
   final t = DateTime.tryParse(isoStr);
   if (t == null) return '';
+  if (!isoStr.contains('T')) {
+    // 日期型：用本地日曆日差，避免時區把「今天」算成昨天
+    final now = DateTime.now();
+    final days = DateTime(now.year, now.month, now.day).difference(DateTime(t.year, t.month, t.day)).inDays;
+    if (days <= 0) return '今天';
+    if (days == 1) return '昨天';
+    return '$days 天前';
+  }
   final d = DateTime.now().toUtc().difference(t.toUtc());
+  if (d.isNegative) {
+    final l = t.toLocal();
+    return '${l.month}/${l.day} ${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
+  }
   if (d.inMinutes < 1) return '剛剛';
   if (d.inMinutes < 60) return '${d.inMinutes} 分鐘前';
   if (d.inHours < 24) return '${d.inHours} 小時前';
@@ -93,7 +105,11 @@ class UpdatedAtText extends StatelessWidget {
 Future<void> openUrl(String url) async {
   final u = Uri.tryParse(url);
   if (u == null || !u.hasScheme || url.contains('example.com')) return;
-  await launchUrl(u, mode: LaunchMode.externalApplication);
+  try {
+    await launchUrl(u, mode: LaunchMode.externalApplication);
+  } catch (_) {
+    // 沒有可開啟的 App 時靜默忽略，避免例外往上冒
+  }
 }
 
 class ChangeText extends StatelessWidget {
@@ -250,11 +266,16 @@ class LineChart extends StatelessWidget {
     final pts = values.whereType<double>().toList();
     final c = color ?? (pts.length >= 2 ? changeColor(context, pts.last - pts.first) : Colors.grey);
     final labelStyle = TextStyle(fontSize: 10.5, color: Theme.of(context).colorScheme.onSurfaceVariant);
-    final chart = SizedBox(
-      height: height,
-      child: CustomPaint(
-        size: Size.infinite,
-        painter: _LinePainter(values, c, zeroLine, showLabels ? labelStyle : null),
+    final chart = Semantics(
+      label: pts.length >= 2 ? '走勢圖，最新 ${fmtNum(pts.last)}' : '走勢圖，資料不足',
+      child: SizedBox(
+        height: height,
+        child: pts.isEmpty
+            ? const Center(child: Text('資料不足', style: TextStyle(fontSize: 11, color: Colors.grey)))
+            : CustomPaint(
+                size: Size.infinite,
+                painter: _LinePainter(values, c, zeroLine, showLabels ? labelStyle : null),
+              ),
       ),
     );
     if (!showLabels || (leftLabel == null && rightLabel == null)) return chart;
@@ -280,7 +301,11 @@ class _LinePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final pts = values.whereType<double>().toList();
-    if (pts.length < 2) return;
+    if (pts.isEmpty) return;
+    if (pts.length == 1) {
+      canvas.drawCircle(Offset(size.width / 2, size.height / 2), 3, Paint()..color = color);
+      return;
+    }
     var lo = pts.reduce(math.min), hi = pts.reduce(math.max);
     if (zeroLine) {
       lo = math.min(lo, 0);
@@ -296,6 +321,7 @@ class _LinePainter extends CustomPainter {
     final n = values.length;
     final path = Path();
     var started = false;
+    Offset? first;
     Offset? last;
     for (var i = 0; i < n; i++) {
       final v = values[i];
@@ -303,6 +329,7 @@ class _LinePainter extends CustomPainter {
       final p = Offset(n == 1 ? 0 : i / (n - 1) * w, y(v));
       started ? path.lineTo(p.dx, p.dy) : path.moveTo(p.dx, p.dy);
       started = true;
+      first ??= p;
       last = p;
     }
     if (zeroLine) {
@@ -313,7 +340,7 @@ class _LinePainter extends CustomPainter {
     }
     final fill = Path.from(path)
       ..lineTo(last!.dx, h)
-      ..lineTo(0, h)
+      ..lineTo(first!.dx, h)
       ..close();
     canvas.drawPath(
       fill,
@@ -345,7 +372,8 @@ class _LinePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _LinePainter old) => old.values != values || old.color != color;
+  bool shouldRepaint(covariant _LinePainter old) =>
+      old.values != values || old.color != color || old.zeroLine != zeroLine || old.labelStyle != labelStyle;
 }
 
 /// 歷史事件後的漲跌表：列 = 指數，欄 = 第 N 個交易日

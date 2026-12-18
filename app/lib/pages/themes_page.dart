@@ -5,6 +5,7 @@ import '../state.dart';
 import '../widgets.dart';
 import 'common.dart';
 import 'news_page.dart';
+import 'watchlist_page.dart';
 
 /// 主題沒有更新時間時要顯示的說明：近 24 小時沒有新聞、且 reason 還沒寫明時才補上，
 /// 避免與 reason 重複，也避免舊格式資料（updated_at 退回產生時間）被誤判。
@@ -17,7 +18,9 @@ class ThemesPage extends StatelessWidget {
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('產業主題'), actions: commonActions(context)),
         body: LatestBuilder(
-          builder: (context, l) => ListView(padding: const EdgeInsets.symmetric(vertical: 8), children: [
+          builder: (context, l) => l.themes.isEmpty
+              ? const MessageView(icon: Icons.category_outlined, title: '還沒有產業主題資料', message: '後端每小時分析一次，請稍後下拉重新整理')
+              : ListView(padding: const EdgeInsets.symmetric(vertical: 8), children: [
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: Text('依近 24 小時新聞數排序。情緒條：右邊偏正面、左邊偏負面。',
@@ -121,6 +124,12 @@ class ThemeDetailPage extends StatelessWidget {
             for (final s in t.stocks)
               ListTile(
                 dense: true,
+                onTap: () {
+                  final matches = (l?.watchlist ?? []).where((w) => w.snap.symbol == s.symbol);
+                  if (matches.isNotEmpty) {
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => StockDetailPage(matches.first)));
+                  }
+                },
                 title: Text(s.name),
                 subtitle: Text('${s.symbol} · ${s.trend}${s.updatedAt.isEmpty ? '' : ' · ${fmtUpdatedAt(s.updatedAt)}'}'),
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -135,7 +144,10 @@ class ThemeDetailPage extends StatelessWidget {
         const SectionTitle('監控的關鍵字'),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Wrap(spacing: 6, runSpacing: 6, children: [for (final k in t.keywords) Tag(k)]),
+          child: Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final k in t.keywords)
+              Tag(k, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => KeywordNewsPage(k)))),
+          ]),
         ),
         SectionTitle('相關新聞（${news.length}）'),
         for (final n in news.take(20)) NewsTile(n),

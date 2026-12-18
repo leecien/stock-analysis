@@ -4,8 +4,21 @@ import '../models.dart';
 import '../state.dart';
 import '../widgets.dart';
 
-class AlertsPage extends StatelessWidget {
+class AlertsPage extends StatefulWidget {
   const AlertsPage({super.key});
+  @override
+  State<AlertsPage> createState() => _AlertsPageState();
+}
+
+class _AlertsPageState extends State<AlertsPage> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) AppScope.read(context).markAlertsRead();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final alerts = AppScope.of(context).latest?.alerts ?? [];

@@ -5,6 +5,7 @@ import '../state.dart';
 import '../widgets.dart';
 import 'common.dart';
 import 'themes_page.dart';
+import 'watchlist_page.dart';
 
 class NewsPage extends StatelessWidget {
   const NewsPage({super.key});
@@ -185,8 +186,21 @@ class NewsDetailPage extends StatelessWidget {
                 if (th != null) Navigator.push(context, MaterialPageRoute(builder: (_) => ThemeDetailPage(th)));
               }),
           ]),
-        if (n.tickers.isNotEmpty) _row(context, '相關個股', [for (final t in n.tickers) Tag(t)]),
-        if (n.keywords.isNotEmpty) _row(context, '關鍵字', [for (final k in n.keywords) Tag(k)]),
+        if (n.tickers.isNotEmpty)
+          _row(context, '相關個股', [
+            for (final t in n.tickers)
+              Tag(t, onTap: () {
+                final matches = (l?.watchlist ?? []).where((w) => w.snap.symbol == t);
+                if (matches.isNotEmpty) {
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => StockDetailPage(matches.first)));
+                }
+              }),
+          ]),
+        if (n.keywords.isNotEmpty)
+          _row(context, '關鍵字', [
+            for (final k in n.keywords)
+              Tag(k, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => KeywordNewsPage(k)))),
+          ]),
         if (analog != null && analog.matches.isNotEmpty) ...[
           const SizedBox(height: 16),
           const Text('歷史上類似的事件', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
