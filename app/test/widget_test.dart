@@ -20,6 +20,7 @@ HistoryData _demoHistory() =>
     HistoryData.fromJson(jm(jsonDecode(File('assets/demo/history.json').readAsStringSync())));
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   reliabilityTests();
   test('示範資料可以完整解析', () {
     final latest = Latest.fromJson(jm(jsonDecode(File('assets/demo/latest.json').readAsStringSync())));
