@@ -18,12 +18,30 @@ def _market_tz(target: str):
 
 
 def _last_completed_pos(df: pd.DataFrame, target: str, now: datetime) -> int:
-    """最後一根「已完成」K 棒的位置：若最後一根是市場時區的今天（可能盤中未完成），退一根。"""
+    """最後一根「已完成」K 棒的位置。
+
+    用收盤時間判斷（台股 13:30、美股 16:00，各加 30 分鐘緩衝）：
+    - last_date < 市場今天 → 最後一根已完成
+    - last_date == 今天且市場時間 >= 門檻（台股台北 14:00、美股紐約 16:30）→ 已完成
+    - 否則（含 last_date > 今天）→ 退一根
+
+    30 分鐘緩衝讓收盤價有時間定版、資料源完成更新；提早收盤日（如美股半日盤）
+    門檻仍用一般收盤時間，保守地晚一點才算完成，不會把未定版的價格拿來評分。
+    """
     if len(df) == 0:
         return -1
-    today = now.astimezone(_market_tz(target)).date()
+    tz = _market_tz(target)
+    is_tw = tz is TW
+    market_now = now.astimezone(tz)
+    today = market_now.date()
     last_date = df.index[-1].date()
-    return len(df) - 2 if last_date >= today else len(df) - 1
+    if last_date < today:
+        return len(df) - 1
+    if last_date == today:
+        threshold = (14, 0) if is_tw else (16, 30)
+        if (market_now.hour, market_now.minute) >= threshold:
+            return len(df) - 1
+    return len(df) - 2
 
 
 def record(state: dict, provider: str, created_at: str, preds: list[dict],

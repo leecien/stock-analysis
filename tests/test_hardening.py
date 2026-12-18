@@ -251,7 +251,95 @@ def test_price_cache_incremental(tmp_path):
     data, is_demo = load_prices(["2330.TW"], store=store, fetcher=fake_fetch)
     assert not is_demo and len(data["2330.TW"]) == 260  # 快取截斷 260 根
     assert calls[0][1] is not None  # 用 start 日期抓
+    assert (tmp_path / "state" / "prices_cache" / "2330.TW.json").exists()  # 每檔一個快取檔
     data2, _ = load_prices(["2330.TW"], store=store, fetcher=fake_fetch)
     # 第二次只抓最近 7 天（start 較新）
     assert calls[1][1] > calls[0][1]
     assert len(data2["2330.TW"]) == 260
+
+
+def test_predictions_base_uses_today_close_after_market_close():
+    from zoneinfo import ZoneInfo
+
+    df = _df([100, 101, 102, 103, 104, 110])
+    last = df.index[-1]
+    pred = [{"target": "2330.TW", "horizon_days": 5, "direction": "up", "confidence": 60}]
+    # 台股收盤後（台北 22:00）：當天 K 棒已完成，base 用當天收盤
+    state = {"items": []}
+    now_tw = datetime(last.year, last.month, last.day, 22, 0, tzinfo=ZoneInfo("Asia/Taipei"))
+    predictions.record(state, "claude", "t", pred, {"2330.TW": df}, now=now_tw)
+    assert state["items"][0]["base_close"] == 110
+    assert state["items"][0]["base_date"] == last.strftime("%Y-%m-%d")
+    # 台股盤中（台北 11:00）：仍退一根
+    state2 = {"items": []}
+    now_mid = datetime(last.year, last.month, last.day, 11, 0, tzinfo=ZoneInfo("Asia/Taipei"))
+    predictions.record(state2, "claude", "t", pred, {"2330.TW": df}, now=now_mid)
+    assert state2["items"][0]["base_close"] == 104
+
+
+def test_predictions_base_uses_today_close_after_us_close():
+    from zoneinfo import ZoneInfo
+
+    df = _df([100, 101, 102, 103, 104, 110])
+    last = df.index[-1]
+    pred = [{"target": "^GSPC", "horizon_days": 5, "direction": "up", "confidence": 60}]
+    state = {"items": []}
+    now_ny = datetime(last.year, last.month, last.day, 19, 0, tzinfo=ZoneInfo("America/New_York"))
+    predictions.record(state, "claude", "t", pred, {"^GSPC": df}, now=now_ny)
+    assert state["items"][0]["base_close"] == 110
+    assert state["items"][0]["base_date"] == last.strftime("%Y-%m-%d")
+
+
+def _bars(idx, closes):
+    return pd.DataFrame(
+        {"Open": closes, "High": closes, "Low": closes, "Close": closes, "Volume": 1}, index=idx
+    )
+
+
+def test_price_cache_split_triggers_full_refetch(tmp_path):
+    store = Store(tmp_path / "state", tmp_path / "out")
+    calls = []
+    full_calls = {"n": 0}
+
+    def fake_fetch(symbols, period=None, start=None):
+        calls.append(start)
+        today = pd.Timestamp.today().normalize()
+        is_full = (today - pd.Timestamp(start)).days > 30
+        if is_full:
+            full_calls["n"] += 1
+            close = 100.0 if full_calls["n"] == 1 else 50.0  # 第二次完整重抓已是調整後基準
+            idx = pd.bdate_range(end=today, periods=300)
+            return {s: _bars(idx, close) for s in symbols}
+        # 7 天增量：1 拆 2 後整段調整為 50
+        idx = pd.bdate_range(end=today, periods=5)
+        return {s: _bars(idx, 50.0) for s in symbols}
+
+    data, _ = load_prices(["2330.TW"], store=store, fetcher=fake_fetch)
+    assert set(data["2330.TW"]["Close"]) == {100.0}
+    data2, _ = load_prices(["2330.TW"], store=store, fetcher=fake_fetch)
+    # 觸發 280 天重抓：共 3 次呼叫（280 → 7 → 280）
+    assert len(calls) == 3 and calls[2] == calls[0] and calls[1] > calls[0]
+    closes = data2["2330.TW"]["Close"]
+    assert set(closes) == {50.0}  # 基準一致
+    assert closes.pct_change().min() > -0.01  # 無 -50% 假跌幅
+
+
+def test_price_cache_intraday_last_bar_no_refetch(tmp_path):
+    store = Store(tmp_path / "state", tmp_path / "out")
+    calls = []
+
+    def fake_fetch(symbols, period=None, start=None):
+        calls.append(start)
+        today = pd.Timestamp.today().normalize()
+        if (today - pd.Timestamp(start)).days > 30:
+            idx = pd.bdate_range(end=today, periods=300)
+            return {s: _bars(idx, 100.0) for s in symbols}
+        # 盤中：重疊舊日期相同，只有最後一根（今天未完成）價格不同
+        idx = pd.bdate_range(end=today, periods=5)
+        return {s: _bars(idx, [100.0, 100.0, 100.0, 100.0, 90.0]) for s in symbols}
+
+    load_prices(["2330.TW"], store=store, fetcher=fake_fetch)
+    data2, _ = load_prices(["2330.TW"], store=store, fetcher=fake_fetch)
+    assert len(calls) == 2  # 只抓 7 天增量，沒有完整重抓
+    closes = data2["2330.TW"]["Close"]
+    assert closes.iloc[-1] == 90.0 and closes.iloc[-2] == 100.0

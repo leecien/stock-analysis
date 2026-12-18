@@ -21,7 +21,7 @@ from .market import snapshots
 from .news import NewsItem, collect_news, demo_news
 from .store import Store
 from .themes import ThemeIndex
-from .timeutil import hour_key, iso, parse_iso, session_label, to_tw, tw_market_open, utcnow
+from .timeutil import iso, parse_iso, session_label, to_tw, tw_market_open, utcnow
 
 log = logging.getLogger(__name__)
 SCHEMA_VERSION = 1

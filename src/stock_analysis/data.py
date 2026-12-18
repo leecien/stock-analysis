@@ -86,10 +86,16 @@ CACHE_KEEP_BARS = 260  # 每檔快取保留約一年日線（SMA60/MACD 暖機�
 
 def _df_to_cache(df: pd.DataFrame) -> dict:
     df = df.tail(CACHE_KEEP_BARS)
-    return {
-        "dates": [d.strftime("%Y-%m-%d") for d in df.index],
-        **{f: [None if pd.isna(v) else float(v) for v in df[f]] if f in df else [] for f in FIELDS},
-    }
+    out: dict = {"dates": [d.strftime("%Y-%m-%d") for d in df.index]}
+    for f in FIELDS:
+        if f not in df:
+            out[f] = []
+        elif f == "Volume":
+            out[f] = [None if pd.isna(v) else int(v) for v in df[f]]
+        else:
+            # OHLC 四捨五入到小數 4 位，縮小快取 JSON（data 分支每小時 commit，體積敏感）
+            out[f] = [None if pd.isna(v) else round(float(v), 4) for v in df[f]]
+    return out
 
 
 def _df_from_cache(entry: dict) -> pd.DataFrame | None:
@@ -109,6 +115,31 @@ def _merge_bars(old: pd.DataFrame | None, new: pd.DataFrame) -> pd.DataFrame:
         return new.tail(CACHE_KEEP_BARS)
     merged = pd.concat([old, new])
     return _clean(merged).tail(CACHE_KEEP_BARS)
+
+
+def _adjustment_mismatch(old: pd.DataFrame | None, new: pd.DataFrame | None) -> bool:
+    """偵測 yfinance auto_adjust 重新調整（除權息/分割）造成的價格基準不一致。
+
+    新抓的 7 天資料與快取重疊日期逐日比較 Close，相對差異 > 0.1% 視為基準已變。
+    排除 new 的最後一根（可能是盤中未完成 K 棒，價格本來就會變）。
+    """
+    if old is None or new is None or old.empty or len(new) < 2:
+        return False
+    if "Close" not in old.columns or "Close" not in new.columns:
+        return False
+    new_cmp = new.iloc[:-1]
+    overlap = old.index.intersection(new_cmp.index)
+    for d in overlap:
+        try:
+            o = float(old.at[d, "Close"])
+            n = float(new_cmp.at[d, "Close"])
+        except (TypeError, ValueError):
+            continue
+        if pd.isna(o) or pd.isna(n) or o == 0:
+            continue
+        if abs(n - o) / abs(o) > 0.001:
+            return True
+    return False
 
 
 def load_prices(
@@ -144,25 +175,51 @@ def load_prices(
 
 
 def _load_with_cache(symbols: list[str], store, fetch) -> dict[str, pd.DataFrame]:
-    cache = store.load_state("prices_cache", {"symbols": {}})
-    entries = cache.get("symbols", {}) if isinstance(cache, dict) else {}
+    # 快取每檔一個 state 檔（prices_cache/<symbol>.json）：沒變的代號內容不變、
+    # 不產生新 blob，減緩 data 分支每小時 commit 的體積成長。
+    # 舊的單一 prices_cache 檔僅作遷移來源：每檔檔不存在時退回讀它。
+    legacy = store.load_state("prices_cache", {"symbols": {}})
+    legacy_entries = legacy.get("symbols", {}) if isinstance(legacy, dict) else {}
     cached: dict[str, pd.DataFrame] = {}
     for s in symbols:
-        if s in entries:
-            df = _df_from_cache(entries[s])
-            if df is not None and len(df) >= 30:
-                cached[s] = df
+        entry = store.load_state(f"prices_cache/{s}", {"dates": []})
+        df = _df_from_cache(entry) if isinstance(entry, dict) and entry.get("dates") else None
+        if df is None and s in legacy_entries:
+            df = _df_from_cache(legacy_entries[s])
+        if df is not None and len(df) >= 30:
+            cached[s] = df
     today = pd.Timestamp.today().normalize()
     need_full = [s for s in symbols if s not in cached]
     out: dict[str, pd.DataFrame] = {}
+    mismatch: list[str] = []
     if cached:
         fresh = fetch(sorted(cached), start=(today - pd.Timedelta(days=7)).strftime("%Y-%m-%d"))
         for s, old in cached.items():
-            out[s] = _merge_bars(old, fresh[s]) if s in fresh else old
-    if need_full:
-        full = fetch(need_full, start=(today - pd.Timedelta(days=280)).strftime("%Y-%m-%d"))
-        for s, df in full.items():
-            out[s] = df.tail(CACHE_KEEP_BARS)
+            if s not in fresh:
+                out[s] = old
+            elif _adjustment_mismatch(old, fresh[s]):
+                # 價格基準已變（分割/除權息重新調整）：不可與舊快取合併，改完整重抓
+                mismatch.append(s)
+            else:
+                out[s] = _merge_bars(old, fresh[s])
+    full_needed = need_full + mismatch
+    if full_needed:
+        try:
+            full = fetch(full_needed, start=(today - pd.Timedelta(days=280)).strftime("%Y-%m-%d"))
+        except Exception as e:
+            log.warning("完整重抓失敗（%s）：%s", e, ", ".join(sorted(full_needed)))
+            full = {}
+        for s in full_needed:
+            if s in full:
+                out[s] = full[s].tail(CACHE_KEEP_BARS)
+            elif s in mismatch:
+                # 重抓失敗：保留舊快取（舊基準自我一致），不要合併出混合基準
+                log.warning("%s 價格基準不一致且重抓失敗，保留舊快取", s)
+                out[s] = cached[s]
     if out:
-        store.save_state("prices_cache", {"symbols": {s: _df_to_cache(df) for s, df in out.items()}})
+        for s, df in out.items():
+            store.save_state(f"prices_cache/{s}", _df_to_cache(df))
+        if legacy_entries:
+            # 每檔檔已寫入，清空舊單一檔完成遷移（避免之後誤讀舊基準）
+            store.save_state("prices_cache", {"symbols": {}})
     return out
