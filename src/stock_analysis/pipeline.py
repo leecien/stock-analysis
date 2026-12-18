@@ -183,15 +183,30 @@ def assemble_latest(cfg, index: ThemeIndex, *, now, report, deep_state, idx_snap
     rep_stock = {s["symbol"]: s for s in report.get("stocks", [])}
     cons = deep_state.get("consensus", {})
 
+    generated_at = iso(now)
+    generated_at_tw = now_tw.strftime("%Y-%m-%d %H:%M")
+
     def market(key: str, label: str, syms: list[str]) -> dict:
         v = report.get(key, {})
+        indices = [s for s in idx_snaps if s["symbol"] in syms]
+        # 大盤卡片的最後更新時間 = 該市場最新一筆指數的交易日期
+        price_dates = [s.get("updated_at") or s.get("date", "") for s in indices]
         return {
             "name": label, "stance": v.get("stance", "neutral"), "stance_zh": STANCE_ZH.get(v.get("stance"), "中性"),
             "confidence": v.get("confidence", 0), "summary": v.get("summary", ""),
             "drivers": v.get("drivers", []), "risks": v.get("risks", []),
-            "indices": [s for s in idx_snaps if s["symbol"] in syms],
+            "indices": indices,
+            "updated_at": max(price_dates) if price_dates else generated_at,
             "consensus": cons.get(key),
         }
+
+    # 每個主題的最後更新時間 = 最新一則相關新聞的發布時間（沒有新聞時用本次產生時間）
+    theme_updated: dict[str, str] = {}
+    for e in events:
+        for tid in e.get("themes", []):
+            pub = e.get("published", "")
+            if pub and pub > theme_updated.get(tid, ""):
+                theme_updated[tid] = pub
 
     themes = []
     for tid, t in index.themes.items():
@@ -204,8 +219,9 @@ def assemble_latest(cfg, index: ThemeIndex, *, now, report, deep_state, idx_snap
             "news_24h": st.get("news_24h", 0), "sentiment": st.get("sentiment", 0.0),
             "sentiment_daily": st.get("daily", []), "drivers": t.get("drivers", []),
             "keywords": t.get("keywords", [])[:12],
+            "updated_at": theme_updated.get(tid, generated_at),
             "stocks": [
-                {k: theme_snaps[s].get(k) for k in ("symbol", "name", "close", "change_pct", "change_5d_pct", "trend")}
+                {k: theme_snaps[s].get(k) for k in ("symbol", "name", "close", "change_pct", "change_5d_pct", "trend", "date", "updated_at")}
                 for s in index.theme_symbols(tid) if s in theme_snaps
             ],
         })
@@ -237,6 +253,7 @@ def assemble_latest(cfg, index: ThemeIndex, *, now, report, deep_state, idx_snap
     if deep_state.get("reports"):
         deep = {
             "generated_at": deep_state["generated_at"],
+            "updated_at": deep_state["generated_at"],
             "providers": {
                 name: {k: r.get(k) for k in ("headline", "us", "tw", "outlook", "historical_view", "predictions", "model", "by")}
                 for name, r in deep_state["reports"].items()
@@ -246,8 +263,11 @@ def assemble_latest(cfg, index: ThemeIndex, *, now, report, deep_state, idx_snap
 
     return {
         "schema_version": SCHEMA_VERSION,
-        "generated_at": iso(now),
-        "generated_at_tw": now_tw.strftime("%Y-%m-%d %H:%M"),
+        "generated_at": generated_at,
+        "generated_at_tw": generated_at_tw,
+        # 最後更新時間（與 generated_at 同一時刻；新欄位，舊欄位保留相容）
+        "updated_at": generated_at,
+        "updated_at_tw": generated_at_tw,
         "session": session_label(now),
         "mode": mode,
         "headline": report.get("headline", ""),
@@ -257,7 +277,7 @@ def assemble_latest(cfg, index: ThemeIndex, *, now, report, deep_state, idx_snap
             "tw": market("tw", "台股", list(cfg.get("markets.tw.indices", {}))),
         },
         "macro": macro_snaps,
-        "keywords": keywords,
+        "keywords": [{**k, "updated_at": generated_at} for k in keywords],
         "themes": themes,
         "watchlist": watch,
         "news": news,
@@ -281,6 +301,7 @@ def run_build_history(cfg: Config, store: Store, *, demo: bool = False, mock_ai:
     for u in usages:
         budget.add(u)
     history["generated_at"] = iso(now)
+    history["updated_at"] = history["generated_at"]
     history["annotated_by"] = provider.name
     store.save_output("history", history)
     store.save_state("history_annotations", cache)

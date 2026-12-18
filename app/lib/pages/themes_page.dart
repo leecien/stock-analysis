@@ -67,6 +67,8 @@ class _ThemeTile extends StatelessWidget {
               const SizedBox(height: 6),
               Text(t.reason, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
             ],
+            const SizedBox(height: 6),
+            UpdatedAtText(t.updatedAt),
           ]),
         ),
       ),
@@ -95,6 +97,8 @@ class ThemeDetailPage extends StatelessWidget {
                 Expanded(child: Text('近 24 小時 ${t.news24h} 則新聞 · 情緒 ${t.sentiment.toStringAsFixed(2)}')),
               ]),
               if (t.reason.isNotEmpty) ...[const SizedBox(height: 10), Text(t.reason)],
+              const SizedBox(height: 8),
+              UpdatedAtText(t.updatedAt),
               if (daily.whereType<double>().length >= 2) ...[
                 const SizedBox(height: 14),
                 const Text('近 7 天新聞情緒', style: TextStyle(fontSize: 12, color: Colors.grey)),
@@ -113,7 +117,7 @@ class ThemeDetailPage extends StatelessWidget {
               ListTile(
                 dense: true,
                 title: Text(s.name),
-                subtitle: Text('${s.symbol} · ${s.trend}'),
+                subtitle: Text('${s.symbol} · ${s.trend}${s.updatedAt.isEmpty ? '' : ' · ${fmtUpdatedAt(s.updatedAt)}'}'),
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                   Text(fmtNum(s.close)),
                   const SizedBox(width: 12),

@@ -14,6 +14,7 @@ import 'package:stock_ai/pages/news_page.dart';
 import 'package:stock_ai/pages/settings_page.dart';
 import 'package:stock_ai/pages/themes_page.dart';
 import 'package:stock_ai/state.dart';
+import 'package:stock_ai/widgets.dart';
 
 HistoryData _demoHistory() =>
     HistoryData.fromJson(jm(jsonDecode(File('assets/demo/history.json').readAsStringSync())));
@@ -27,6 +28,17 @@ void main() {
     expect(latest.watchlist, isNotEmpty);
     expect(latest.news, isNotEmpty);
     expect(latest.deep, isNotNull);
+    // 最後更新時間：示範資料要有 updated_at，各卡片模型都要解析得到
+    expect(latest.updatedAt, isNotEmpty);
+    expect(latest.updatedAt, latest.generatedAt);
+    expect(latest.us.updatedAt, isNotEmpty);
+    expect(latest.tw.updatedAt, isNotEmpty);
+    expect(latest.watchlist.first.updatedAt, latest.watchlist.first.snap.date);
+    expect(latest.themes.first.updatedAt, isNotEmpty);
+    expect(latest.deep!.updatedAt, latest.deep!.generatedAt);
+    expect(fmtUpdatedAt('2026-12-18'), contains('資料日期'));
+    expect(fmtUpdatedAt(latest.updatedAt), contains('最後更新'));
+    expect(fmtUpdatedAt(''), '');
     final history = _demoHistory();
     expect(history.events.length, greaterThan(50));
     expect(history.events.any((e) => e.title.contains('雷曼')), isTrue);
@@ -44,6 +56,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('股票 AI 分析'), findsOneWidget);
+    expect(find.textContaining('最後更新'), findsWidgets);
     expect(find.text('美股'), findsWidgets);
     await tester.scrollUntilVisible(find.text('台股'), 300, scrollable: find.byType(Scrollable).first);
     expect(find.text('台股'), findsWidgets);
