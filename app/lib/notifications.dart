@@ -29,10 +29,14 @@ Future<bool> requestNotificationPermission() async {
 
 /// 目前通知權限是否已授權（設定頁顯示用）
 Future<bool> notificationPermissionGranted() async {
-  final enabled = await _plugin
-      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
-      ?.areNotificationsEnabled();
-  return enabled ?? false;
+  try {
+    final enabled = await _plugin
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.areNotificationsEnabled();
+    return enabled ?? false;
+  } catch (_) {
+    return false; // plugin 不可用（測試環境等）視為未授權，不讓設定頁崩潰
+  }
 }
 
 /// 對齊後端每小時 :07 產出：第一次檢查排在下一個 :10

@@ -49,11 +49,17 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _loadMeta() async {
     final granted = await notificationPermissionGranted();
-    final info = await PackageInfo.fromPlatform();
+    var version = '';
+    try {
+      final info = await PackageInfo.fromPlatform();
+      version = '${info.version}+${info.buildNumber}';
+    } catch (_) {
+      // 版本資訊讀不到不影響設定頁其他功能
+    }
     if (!mounted) return;
     setState(() {
       _permGranted = granted;
-      _version = '${info.version}+${info.buildNumber}';
+      _version = version;
     });
   }
 
