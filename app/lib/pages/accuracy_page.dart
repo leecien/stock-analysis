@@ -8,7 +8,12 @@ class AccuracyPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = AppScope.of(context).latest;
-    if (l == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (l == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('準確率與花費')),
+        body: const MessageView(icon: Icons.cloud_off, title: '無法載入資料', message: '請回總覽下拉重新整理'),
+      );
+    }
     final b = l.budget;
     return Scaffold(
       appBar: AppBar(title: const Text('準確率與花費')),
@@ -26,7 +31,8 @@ class AccuracyPage extends StatelessWidget {
         for (final a in l.accuracy)
           Card(
             child: ListTile(
-              leading: CircleAvatar(child: Text((providerZh[a.name] ?? a.name).substring(0, 1))),
+              leading: CircleAvatar(
+                  child: Text((providerZh[a.name] ?? a.name).isEmpty ? '?' : (providerZh[a.name] ?? a.name)[0])),
               title: Text(providerZh[a.name] ?? a.name),
               subtitle: Text('答對 ${a.correct} · 答錯 ${a.wrong} · 等待結果 ${a.pending}'),
               trailing: Text(

@@ -10,7 +10,7 @@ class DeepPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final d = AppScope.of(context).latest?.deep;
-    if (d == null) {
+    if (d == null || d.views.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: const Text('深度分析')),
         body: const MessageView(icon: Icons.psychology_outlined, title: '尚未產生深度分析'),

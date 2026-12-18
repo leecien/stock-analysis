@@ -8,6 +8,34 @@ double? jd(dynamic v) => v is num ? v.toDouble() : (v is String ? double.tryPars
 int ji(dynamic v, [int d = 0]) => v is num ? v.toInt() : d;
 List<String> jls(dynamic v) => jl(v).map((e) => e.toString()).toList();
 
+/// 驗證 latest.json 的基本結構。通過回傳 null，否則回傳錯誤說明。
+/// 後端格式演進時，壞結構的資料不應覆寫好快取或讓畫面空白。
+String? latestValidationError(Map<String, dynamic> j) {
+  final v = j['schema_version'];
+  if (v is! num || v < 1) return '資料格式不正確（缺少 schema_version）';
+  final markets = jm(j['markets']);
+  for (final key in ['us', 'tw']) {
+    if (jl(jm(markets[key])['indices']).isEmpty) return '資料不完整（$key 大盤沒有指數資料）';
+  }
+  return null;
+}
+
+/// 驗證 history.json 的基本結構。
+String? historyValidationError(Map<String, dynamic> j) {
+  if (j['events'] is! List) return '歷史事件庫格式不正確（缺少 events）';
+  return null;
+}
+
+/// 穩定雜湊（FNV-1a），跨執行一致；通知 id 與快取 key 共用
+int stableHash(String s) {
+  var h = 0x811c9dc5;
+  for (final c in s.codeUnits) {
+    h ^= c;
+    h = (h * 0x01000193) & 0xffffffff;
+  }
+  return h;
+}
+
 /// 從一組 snapshot JSON 取最新日期（舊資料沒有 updated_at 時的退路）
 String maxSnapshotDate(dynamic v) {
   var best = '';

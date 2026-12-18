@@ -12,7 +12,9 @@ class WatchlistPage extends StatelessWidget {
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('自選股'), actions: commonActions(context)),
         body: LatestBuilder(
-          builder: (context, l) => ListView(padding: const EdgeInsets.symmetric(vertical: 8), children: [
+          builder: (context, l) => l.watchlist.isEmpty
+              ? const MessageView(icon: Icons.star_outline, title: '自選股清單是空的', message: '在後端的 config/watchlist.yaml 加入股票後，下一次分析就會出現')
+              : ListView(padding: const EdgeInsets.symmetric(vertical: 8), children: [
             for (final w in l.watchlist) _WatchTile(w),
             const Padding(
               padding: EdgeInsets.all(16),

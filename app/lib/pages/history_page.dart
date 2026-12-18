@@ -75,7 +75,14 @@ class _EventListState extends State<_EventList> {
       if (_cat.isNotEmpty && e.category != _cat) return false;
       if (_source == 'seed' && e.source != 'seed') return false;
       if (_source == 'detected' && e.source != 'detected') return false;
-      if (_q.isNotEmpty && !e.title.contains(_q) && !e.date.contains(_q)) return false;
+      if (_q.isNotEmpty) {
+        final q = _q.toLowerCase();
+        final hit = e.title.toLowerCase().contains(q) ||
+            e.date.contains(_q) ||
+            e.categoryName.toLowerCase().contains(q) ||
+            e.themes.any((t) => t.toLowerCase().contains(q));
+        if (!hit) return false;
+      }
       return true;
     }).toList();
     return Column(children: [
@@ -127,7 +134,9 @@ class _EventListState extends State<_EventList> {
         ]),
       ),
       Expanded(
-        child: ListView.builder(
+        child: list.isEmpty
+            ? const MessageView(icon: Icons.search_off, title: '找不到符合的事件', message: '換個關鍵字或清除篩選試試')
+            : ListView.builder(
           itemCount: list.length,
           itemBuilder: (context, i) {
             final e = list[i];
@@ -140,7 +149,8 @@ class _EventListState extends State<_EventList> {
                 color: e.source == 'seed' ? Colors.indigo : Colors.orange,
               ),
               title: Text(e.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text('${e.datePrecision == 'month' ? e.date.substring(0, 7) : e.date} · ${e.categoryName}'),
+              subtitle: Text(
+                  '${e.datePrecision == 'month' && e.date.length >= 7 ? e.date.substring(0, 7) : e.date} · ${e.categoryName}'),
               trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
                 Row(mainAxisSize: MainAxisSize.min, children: [const Text('美 ', style: TextStyle(fontSize: 11)), ChangeText(us, fontSize: 12)]),
                 Row(mainAxisSize: MainAxisSize.min, children: [const Text('台 ', style: TextStyle(fontSize: 11)), ChangeText(tw, fontSize: 12)]),

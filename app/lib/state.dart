@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,6 +28,25 @@ class AppSettings {
     this.upIsRed = true,
   });
 
+  static const _secure = FlutterSecureStorage();
+
+  static Future<String> _loadToken(SharedPreferences p) async {
+    try {
+      final stored = await _secure.read(key: 'ghToken');
+      if (stored != null && stored.isNotEmpty) return stored;
+    } catch (_) {
+      // 安全儲存不可用時退回舊位置（背景 isolate 偶爾會失敗）
+    }
+    final legacy = p.getString('ghToken') ?? '';
+    if (legacy.isNotEmpty) {
+      try {
+        await _secure.write(key: 'ghToken', value: legacy);
+        await p.remove('ghToken');
+      } catch (_) {}
+    }
+    return legacy;
+  }
+
   static Future<AppSettings> load() async {
     final p = await SharedPreferences.getInstance();
     return AppSettings(
@@ -35,7 +55,7 @@ class AppSettings {
       ghOwner: p.getString('ghOwner') ?? 'leecien',
       ghRepo: p.getString('ghRepo') ?? 'stock-analysis',
       ghBranch: p.getString('ghBranch') ?? 'data',
-      ghToken: p.getString('ghToken') ?? '',
+      ghToken: await _loadToken(p),
       customUrl: p.getString('customUrl') ?? '',
       notifyEnabled: p.getBool('notifyEnabled') ?? true,
       notifyLevel: p.getString('notifyLevel') ?? 'warning',
@@ -49,7 +69,16 @@ class AppSettings {
     await p.setString('ghOwner', ghOwner.trim());
     await p.setString('ghRepo', ghRepo.trim());
     await p.setString('ghBranch', ghBranch.trim());
-    await p.setString('ghToken', ghToken.trim());
+    try {
+      if (ghToken.trim().isEmpty) {
+        await _secure.delete(key: 'ghToken');
+      } else {
+        await _secure.write(key: 'ghToken', value: ghToken.trim());
+      }
+      await p.remove('ghToken');
+    } catch (_) {
+      await p.setString('ghToken', ghToken.trim());
+    }
     await p.setString('customUrl', customUrl.trim());
     await p.setBool('notifyEnabled', notifyEnabled);
     await p.setString('notifyLevel', notifyLevel);
@@ -66,23 +95,56 @@ class FetchResult {
 
 /// 讀取 latest.json / history.json
 class DataService {
+  /// 快取 key 含來源識別，切換 repo/分支/網址不會拿舊來源的資料充數
+  static String cacheKey(AppSettings s, String name) {
+    final identity = s.source == DataSource.github
+        ? 'gh:${s.ghOwner}/${s.ghRepo}@${s.ghBranch}'
+        : 'url:${s.customUrl.trim()}';
+    return 'cache_${s.source.name}_${stableHash(identity)}_$name';
+  }
+
+  static void _validate(String name, String body) {
+    final decoded = jsonDecode(body);
+    if (decoded is! Map) throw const FormatException('資料格式不正確（不是 JSON 物件）');
+    final j = jm(decoded);
+    final err = name == 'history' ? historyValidationError(j) : latestValidationError(j);
+    if (err != null) throw FormatException(err);
+  }
+
   static Future<String> fetchRemote(AppSettings s, String name) async {
     late Uri uri;
     final headers = <String, String>{};
     if (s.source == DataSource.github) {
-      uri = Uri.https('api.github.com', '/repos/${s.ghOwner}/${s.ghRepo}/contents/public/$name.json',
-          {'ref': s.ghBranch});
-      headers['Accept'] = 'application/vnd.github.raw+json';
-      headers['X-GitHub-Api-Version'] = '2022-11-28';
-      if (s.ghToken.isNotEmpty) headers['Authorization'] = 'Bearer ${s.ghToken}';
+      if (s.ghToken.isEmpty) {
+        // 公開 repo 走 raw CDN：免 Token，也避開 api.github.com 未授權 60 次/小時的限制
+        uri = Uri.https('raw.githubusercontent.com',
+            '/${s.ghOwner}/${s.ghRepo}/${s.ghBranch}/public/$name.json');
+      } else {
+        uri = Uri.https('api.github.com', '/repos/${s.ghOwner}/${s.ghRepo}/contents/public/$name.json',
+            {'ref': s.ghBranch});
+        headers['Accept'] = 'application/vnd.github.raw+json';
+        headers['X-GitHub-Api-Version'] = '2022-11-28';
+        headers['Authorization'] = 'Bearer ${s.ghToken}';
+      }
     } else {
       var base = s.customUrl.trim();
+      final parsed = Uri.tryParse(base);
+      final isLocal = parsed != null && (parsed.host == 'localhost' || parsed.host == '127.0.0.1');
+      if (parsed == null || (parsed.scheme != 'https' && !isLocal)) {
+        throw Exception('自訂網址必須是 https（Android 會封鎖明文 http）');
+      }
       if (!base.endsWith('/')) base = '$base/';
       uri = Uri.parse('$base$name.json');
     }
     final r = await http.get(uri, headers: headers).timeout(const Duration(seconds: 30));
-    if (r.statusCode == 401 || r.statusCode == 403) {
-      throw Exception('沒有權限讀取（${r.statusCode}），請檢查 GitHub Token');
+    if (r.statusCode == 401) {
+      throw Exception('GitHub Token 無效或已到期（401），請重新產生 Token');
+    }
+    if (r.statusCode == 403) {
+      if (r.headers['x-ratelimit-remaining'] == '0') {
+        throw Exception('GitHub 請求次數已達上限，請稍後再試（或在設定填入 Token 提高上限）');
+      }
+      throw Exception('沒有權限讀取（403），請確認 repo 權限與 Token 設定');
     }
     if (r.statusCode == 404) {
       throw Exception('找不到資料（404）：請確認 repo、分支名稱，以及後端是否已經執行過');
@@ -91,21 +153,27 @@ class DataService {
     return utf8.decode(r.bodyBytes);
   }
 
-  static Future<FetchResult> load(AppSettings s, String name) async {
+  static Future<FetchResult> load(AppSettings s, String name,
+      {Future<String> Function()? fetchOverride}) async {
     if (s.source == DataSource.demo) {
       return FetchResult(await rootBundle.loadString('assets/demo/$name.json'));
     }
     final prefs = await SharedPreferences.getInstance();
-    final key = 'cache_${s.source.name}_$name';
+    final key = cacheKey(s, name);
     try {
-      final body = await fetchRemote(s, name);
-      jsonDecode(body); // 確認格式正確才存快取
+      final body = fetchOverride != null ? await fetchOverride() : await fetchRemote(s, name);
+      _validate(name, body); // 結構驗證通過才存快取，壞資料不會毒化離線退路
       await prefs.setString(key, body);
       return FetchResult(body);
     } catch (e) {
       final cached = prefs.getString(key);
       if (cached != null) {
-        return FetchResult(cached, fromCache: true, warning: '無法更新，顯示上次的資料（$e）');
+        try {
+          _validate(name, cached);
+          return FetchResult(cached, fromCache: true, warning: '無法更新，顯示上次的資料（$e）');
+        } catch (_) {
+          await prefs.remove(key); // 快取本身已損壞，清掉避免一直顯示壞資料
+        }
       }
       rethrow;
     }
@@ -117,7 +185,9 @@ class AppState extends ChangeNotifier {
   AppSettings settings = AppSettings();
   Latest? latest;
   HistoryData? history;
-  bool loading = false;
+  bool loading = true;
+  DateTime? lastFetchedAt;
+  Set<String> readAlertIds = {};
   bool historyLoading = false;
   String? error;
   String? warning;
@@ -125,6 +195,28 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     settings = await AppSettings.load();
+    final p = await SharedPreferences.getInstance();
+    readAlertIds = (p.getStringList('read_alert_ids') ?? []).toSet();
+    await refresh();
+  }
+
+  int get unreadAlertCount =>
+      (latest?.alerts ?? []).where((a) => a.level != 'info' && !readAlertIds.contains(a.id)).length;
+
+  Future<void> markAlertsRead() async {
+    final ids = (latest?.alerts ?? []).map((a) => a.id).toSet();
+    if (ids.isEmpty || ids.every(readAlertIds.contains)) return;
+    readAlertIds = ids;
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList('read_alert_ids', ids.toList());
+    notifyListeners();
+  }
+
+  /// 回到前景時：資料超過 [maxAge] 才重新抓，避免每次切換都打網路
+  Future<void> refreshIfStale({Duration maxAge = const Duration(minutes: 30)}) async {
+    if (loading) return;
+    final last = lastFetchedAt;
+    if (last != null && DateTime.now().difference(last) < maxAge) return;
     await refresh();
   }
 
@@ -135,6 +227,7 @@ class AppState extends ChangeNotifier {
     try {
       final r = await DataService.load(settings, 'latest');
       latest = Latest.fromJson(jm(jsonDecode(r.body)));
+      lastFetchedAt = DateTime.now();
       warning = r.warning;
     } catch (e) {
       error = '$e';

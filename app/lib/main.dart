@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'notifications.dart';
+import 'pages/common.dart';
 import 'pages/history_page.dart';
 import 'pages/home_page.dart';
 import 'pages/news_page.dart';
@@ -46,16 +47,54 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _tab = 0;
+  final _visited = <int>{0};
   static const _pages = [HomePage(), NewsPage(), ThemesPage(), WatchlistPage(), HistoryPage()];
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        body: IndexedStack(index: _tab, children: _pages),
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 回到前景時資料太舊就自動刷新（後端每小時更新）
+    if (state == AppLifecycleState.resumed) {
+      AppScope.read(context).refreshIfStale();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = AppScope.of(context);
+    return Scaffold(
+        body: Column(children: [
+          if (st.latest != null) ModeBanner(st.latest!),
+          Expanded(
+            child: IndexedStack(
+              index: _tab,
+              // 只建使用者真的開過的分頁，避免一啟動就下載歷史事件庫
+              children: [
+                for (var i = 0; i < _pages.length; i++)
+                  _visited.contains(i) ? _pages[i] : const SizedBox.shrink(),
+              ],
+            ),
+          ),
+        ]),
         bottomNavigationBar: NavigationBar(
           selectedIndex: _tab,
-          onDestinationSelected: (i) => setState(() => _tab = i),
+          onDestinationSelected: (i) => setState(() {
+            _tab = i;
+            _visited.add(i);
+          }),
           destinations: const [
             NavigationDestination(icon: Icon(Icons.dashboard_outlined), selectedIcon: Icon(Icons.dashboard), label: '總覽'),
             NavigationDestination(icon: Icon(Icons.local_fire_department_outlined), selectedIcon: Icon(Icons.local_fire_department), label: '熱門'),
@@ -65,4 +104,5 @@ class _HomeShellState extends State<HomeShell> {
           ],
         ),
       );
+  }
 }

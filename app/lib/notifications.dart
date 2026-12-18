@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show DartPluginRegistrant;
 
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:material_ui/material_ui.dart';
@@ -19,10 +20,27 @@ Future<void> initNotifications() async {
   );
 }
 
-Future<void> requestNotificationPermission() async {
-  await _plugin
+Future<bool> requestNotificationPermission() async {
+  final granted = await _plugin
       .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
       ?.requestNotificationsPermission();
+  return granted ?? false;
+}
+
+/// 目前通知權限是否已授權（設定頁顯示用）
+Future<bool> notificationPermissionGranted() async {
+  final enabled = await _plugin
+      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+      ?.areNotificationsEnabled();
+  return enabled ?? false;
+}
+
+/// 對齊後端每小時 :07 產出：第一次檢查排在下一個 :10
+Duration _delayToNextCheck() {
+  final now = DateTime.now();
+  var next = DateTime(now.year, now.month, now.day, now.hour, 10);
+  if (!next.isAfter(now)) next = next.add(const Duration(hours: 1));
+  return next.difference(now);
 }
 
 /// 每小時在背景檢查一次新警示（Android 最短間隔 15 分鐘，系統可能延後執行）
@@ -32,26 +50,36 @@ Future<void> scheduleBackgroundCheck(AppSettings s) async {
     await Workmanager().cancelByUniqueName(_taskName);
     return;
   }
+  // 設定沒變時用 keep，避免每次開 App 都重置每小時計時、把檢查一直往後推
+  final prefs = await SharedPreferences.getInstance();
+  final sig = '${s.source.name}|${s.notifyLevel}|${s.ghOwner}/${s.ghRepo}@${s.ghBranch}|${s.customUrl}';
+  final unchanged = prefs.getString('bg_schedule_sig') == sig;
   await Workmanager().registerPeriodicTask(
     _taskName,
     _taskName,
     frequency: const Duration(hours: 1),
+    initialDelay: _delayToNextCheck(),
     constraints: Constraints(networkType: NetworkType.connected),
-    existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
+    existingWorkPolicy:
+        unchanged ? ExistingPeriodicWorkPolicy.keep : ExistingPeriodicWorkPolicy.update,
+    backoffPolicy: BackoffPolicy.exponential,
+    backoffPolicyDelay: const Duration(minutes: 10),
   );
+  await prefs.setString('bg_schedule_sig', sig);
 }
 
 @pragma('vm:entry-point')
 void callbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
     WidgetsFlutterBinding.ensureInitialized();
+    DartPluginRegistrant.ensureInitialized();
     try {
       await initNotifications();
       await checkNewAlerts();
+      return true;
     } catch (_) {
-      // 背景工作失敗就等下次
+      return false; // 暫時性失敗（網路等）交給 WorkManager 以 backoff 重試
     }
-    return true;
   });
 }
 
@@ -69,10 +97,12 @@ Future<int> checkNewAlerts({bool notify = true}) async {
   var sent = 0;
   for (final a in latest.alerts) {
     if (seen.contains(a.id)) continue;
+    // 低於門檻的警示不標記 seen：之後把等級調低時還能補通知
+    if (!first && notify && (_levelRank[a.level] ?? 0) < minRank) continue;
     seen.add(a.id);
-    if (first || !notify || (_levelRank[a.level] ?? 0) < minRank) continue;
+    if (first || !notify) continue;
     await _plugin.show(
-      id: a.id.hashCode & 0x7fffffff,
+      id: stableHash(a.id) & 0x7fffffff,
       title: a.title,
       body: a.body,
       notificationDetails: NotificationDetails(
@@ -87,7 +117,8 @@ Future<int> checkNewAlerts({bool notify = true}) async {
     );
     sent++;
   }
-  final keep = seen.toList();
-  await prefs.setStringList('notified_ids', keep.length > 500 ? keep.sublist(keep.length - 500) : keep);
+  // 只保留目前警示清單裡的 id（舊警示不會再出現，不需要無限累積）
+  final currentIds = latest.alerts.map((a) => a.id).toSet();
+  await prefs.setStringList('notified_ids', seen.intersection(currentIds).toList());
   return sent;
 }

@@ -15,7 +15,6 @@ class HomePage extends StatelessWidget {
         appBar: AppBar(title: const Text('股票 AI 分析'), actions: commonActions(context)),
         body: LatestBuilder(builder: (context, l) {
           return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-            ModeBanner(l),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Text(
