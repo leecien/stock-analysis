@@ -31,7 +31,9 @@ jobs:
           channel: stable
           cache: true
 
-      # 如果有在 GitHub Secrets 設定正式簽章金鑰就使用，否則用 repo 內的固定除錯金鑰
+      # 如果有在 GitHub Secrets 設定正式簽章金鑰就使用，否則用 repo 內的固定除錯金鑰。
+      # 注意：除錯金鑰是公開的，任何人都能簽出同 applicationId 的 APK 冒充本 App；
+      # 正式分發前請照 docs/SETUP.md「正式簽章金鑰」設定自己的金鑰。
       - name: 設定簽章金鑰（選用）
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -49,11 +51,14 @@ jobs:
           PROPS
             echo "使用正式簽章金鑰"
           else
-            echo "使用固定除錯金鑰"
+            echo "::warning::使用 repo 內的公開除錯金鑰簽章。正式分發前請設定自己的簽章金鑰（見 docs/SETUP.md）"
           fi
 
       - run: flutter pub get
-      - run: flutter build apk --release --build-number ${{ github.run_number }}
+      # 測試閘門：analyze 或 test 失敗就不編譯、不發布
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build apk --release --build-name "1.0.${{ github.run_number }}" --build-number ${{ github.run_number }}
       - name: 重新命名
         run: cp build/app/outputs/flutter-apk/app-release.apk build/stock-ai-${{ github.run_number }}.apk
 
@@ -62,8 +67,10 @@ jobs:
           name: stock-ai-apk
           path: app/build/stock-ai-${{ github.run_number }}.apk
 
-      # 發佈到 GitHub Releases，手機打開 Releases 頁面就能下載最新版
-      - uses: softprops/action-gh-release@v2
+      # 發佈到 GitHub Releases，手機打開 Releases 頁面就能下載最新版。
+      # 只允許 main 發布：從功能分支手動觸發只會產生 artifact，不會變成「最新版」。
+      - if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: app-v${{ github.run_number }}
           name: App 第 ${{ github.run_number }} 版

@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: pipeline
@@ -24,14 +25,14 @@ concurrency:
 jobs:
   run:
     # 排程預設關閉：到 Settings → Secrets and variables → Actions → Variables
-    # 新增 PIPELINE_ENABLED = true 才會每小時自動執行（手動執行不受影響）
-    if: github.event_name == 'workflow_dispatch' || vars.PIPELINE_ENABLED == 'true'
+    # 新增 PIPELINE_ENABLED = true 才會每小時自動執行。
+    # 手動執行只允許在 main 上觸發，避免功能分支覆寫正式 data。
+    if: >-
+      (github.event_name == 'schedule' && vars.PIPELINE_ENABLED == 'true') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
@@ -39,39 +40,85 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: pip install -e .
+          cache-dependency-path: requirements.lock.txt
+      - run: pip install -r requirements.lock.txt && pip install -e . --no-deps
 
       - name: 取得上次的資料（data 分支）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p datastore
-          if git ls-remote --exit-code --heads origin data >/dev/null 2>&1; then
-            git fetch --depth 1 origin data
-            git --work-tree=datastore checkout FETCH_HEAD -- .
-            git reset -q
+          if git ls-remote --exit-code --heads "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" data >/dev/null 2>&1; then
+            git clone -q --depth 1 --branch data "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" datastore
+          else
+            mkdir -p datastore
+            git -C datastore init -q -b data
+            git -C datastore remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           fi
+          git -C datastore config user.name "github-actions[bot]"
+          git -C datastore config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: 建立 / 更新歷史事件庫（第一次、每週一凌晨或手動）
+      - name: 建立 / 更新歷史事件庫（第一次或手動）
         if: inputs.history || hashFiles('datastore/public/history.json') == ''
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: python -m stock_analysis --state-dir datastore/state --out-dir datastore/public history
 
       - name: 每週更新歷史事件庫
         if: github.event_name == 'schedule'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           if [ "$(TZ=Asia/Taipei date +%u%H)" = "103" ]; then
             python -m stock_analysis --state-dir datastore/state --out-dir datastore/public history
           fi
 
       - name: 每小時分析
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           python -m stock_analysis --state-dir datastore/state --out-dir datastore/public hourly ${{ inputs.deep && '--deep' || '' }}
+
+      # 推送前驗證產出：結構壞掉就不更新 data 分支，App 繼續用上一版好資料
+      - name: 驗證產出 JSON
+        run: |
+          python - <<'PY'
+          import json, pathlib, sys
+          for name in ("latest", "history"):
+              p = pathlib.Path(f"datastore/public/{name}.json")
+              if not p.exists():
+                  continue
+              data = json.loads(p.read_text())
+              if name == "latest":
+                  assert data.get("schema_version", 0) >= 1, "latest 缺 schema_version"
+                  for m in ("us", "tw"):
+                      assert data["markets"][m]["indices"], f"latest 的 {m} 指數為空"
+          print("產出驗證通過")
+          PY
 
       - name: 儲存結果到 data 分支
         run: |
           cd datastore
-          git init -q -b data
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
+          if git diff --cached --quiet; then
+            echo "資料沒有變化，略過推送"
+            exit 0
+          fi
           git commit -q -m "data: $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data
+          git push -q origin data
+
+      - name: 失敗時開 issue 通知
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          existing=$(gh issue list --search "每小時分析失敗 in:title" --state open --json number --jq length)
+          if [ "$existing" = "0" ]; then
+            gh issue create --title "每小時分析失敗" \
+              --body "排程執行失敗，請查看：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
