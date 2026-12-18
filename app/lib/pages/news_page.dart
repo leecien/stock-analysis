@@ -40,10 +40,14 @@ class _KeywordList extends StatelessWidget {
       separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (context, i) {
         if (i == 0) {
-          return const Padding(
-            padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Text('「熱度」= 近 24 小時出現次數 ÷ 前 7 天平均每天次數。倍數越高代表突然被大量討論。',
-                style: TextStyle(fontSize: 12, color: Colors.grey)),
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('「熱度」= 近 24 小時出現次數 ÷ 前 7 天平均每天次數。倍數越高代表突然被大量討論。',
+                  style: TextStyle(fontSize: 12, color: Colors.grey)),
+              const SizedBox(height: 4),
+              UpdatedAtText(l.keywords.first.updatedAt.isNotEmpty ? l.keywords.first.updatedAt : l.updatedAt),
+            ]),
           );
         }
         final k = l.keywords[i - 1];
@@ -126,7 +130,7 @@ class NewsTile extends StatelessWidget {
                 Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   Importance(n.importance),
                   Tag(n.eventTypeZh),
-                  Text('${n.source} · ${timeAgo(n.published)}', style: const TextStyle(fontSize: 11.5, color: Colors.grey)),
+                  Text('${n.source} · ${fmtUpdatedAt(n.published).replaceFirst('最後更新：', '')}', style: const TextStyle(fontSize: 11.5, color: Colors.grey)),
                 ]),
               ]),
             ),

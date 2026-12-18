@@ -47,6 +47,8 @@ class _WatchTile extends StatelessWidget {
                   const SizedBox(width: 6),
                   StanceChip(w.stance, small: true),
                 ]),
+                const SizedBox(height: 2),
+                UpdatedAtText(w.updatedAt, fontSize: 10),
               ]),
             ),
             Expanded(flex: 2, child: LineChart(s.series, height: 32)),
@@ -102,7 +104,7 @@ class _StockDetailPageState extends State<StockDetailPage> {
                 Text(fmtNum(s.close), style: Theme.of(context).textTheme.headlineMedium),
                 ChangeText(s.changePct, fontSize: 18),
               ]),
-              Text('資料日期 ${s.date}', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+              UpdatedAtText(s.updatedAt, fontSize: 12),
               const SizedBox(height: 12),
               LineChart(s.series,
                   height: 140,
@@ -129,6 +131,7 @@ class _StockDetailPageState extends State<StockDetailPage> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               StanceChip(w.stance),
               if (w.reason.isNotEmpty) ...[const SizedBox(height: 8), Text(w.reason)],
+              if (l != null) ...[const SizedBox(height: 8), UpdatedAtText(l.updatedAt)],
               if (w.consensus != null && w.consensus!.votes.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 Wrap(spacing: 6, runSpacing: 6, children: [

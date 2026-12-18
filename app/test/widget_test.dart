@@ -14,6 +14,7 @@ import 'package:stock_ai/pages/news_page.dart';
 import 'package:stock_ai/pages/settings_page.dart';
 import 'package:stock_ai/pages/themes_page.dart';
 import 'package:stock_ai/state.dart';
+import 'package:stock_ai/widgets.dart';
 
 HistoryData _demoHistory() =>
     HistoryData.fromJson(jm(jsonDecode(File('assets/demo/history.json').readAsStringSync())));
@@ -27,9 +28,49 @@ void main() {
     expect(latest.watchlist, isNotEmpty);
     expect(latest.news, isNotEmpty);
     expect(latest.deep, isNotNull);
+    // 最後更新時間：示範資料要有 updated_at，各卡片模型都要解析得到
+    expect(latest.updatedAt, isNotEmpty);
+    expect(latest.updatedAt, latest.generatedAt);
+    expect(latest.us.updatedAt, isNotEmpty);
+    expect(latest.tw.updatedAt, isNotEmpty);
+    expect(latest.watchlist.first.updatedAt, latest.watchlist.first.snap.date);
+    expect(latest.themes.first.updatedAt, isNotEmpty);
+    // 主題 updated_at 為最新一則相關新聞時間；沒有相關新聞時為空，不可退回產生時間
+    for (final t in latest.themes) {
+      if (t.news24h > 0) expect(t.updatedAt, isNotEmpty, reason: t.id);
+      if (t.updatedAt.isEmpty) expect(t.news24h, 0, reason: t.id);
+    }
+    expect(latest.deep!.updatedAt, latest.deep!.generatedAt);
+    expect(fmtUpdatedAt('2026-12-18'), contains('資料日期'));
+    expect(fmtUpdatedAt(latest.updatedAt), contains('最後更新'));
+    expect(fmtUpdatedAt(''), '');
     final history = _demoHistory();
     expect(history.events.length, greaterThan(50));
     expect(history.events.any((e) => e.title.contains('雷曼')), isTrue);
+  });
+
+  test('ThemeItem 的 updated_at 為 null 時解析為空字串', () {
+    final noNews = ThemeItem.fromJson({'id': 'x', 'news_24h': 0, 'updated_at': null});
+    expect(noNews.updatedAt, '');
+    final withNews = ThemeItem.fromJson({'id': 'y', 'news_24h': 1, 'updated_at': '2026-12-18T09:00:00Z'});
+    expect(withNews.updatedAt, '2026-12-18T09:00:00Z');
+  });
+
+  testWidgets('UpdatedAtText 沒有時間時依 emptyText 決定顯示內容', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: UpdatedAtText('', emptyText: '近 24 小時沒有相關新聞'),
+    ));
+    expect(find.text('近 24 小時沒有相關新聞'), findsOneWidget);
+
+    await tester.pumpWidget(const MaterialApp(home: UpdatedAtText('')));
+    expect(find.byType(Text), findsNothing);
+
+    // 有時間時顯示時間，不顯示 emptyText
+    await tester.pumpWidget(const MaterialApp(
+      home: UpdatedAtText('2026-12-18T09:00:00Z', emptyText: '近 24 小時沒有相關新聞'),
+    ));
+    expect(find.textContaining('最後更新'), findsOneWidget);
+    expect(find.text('近 24 小時沒有相關新聞'), findsNothing);
   });
 
   testWidgets('首頁顯示大盤，切換各分頁不會出錯', (tester) async {
@@ -44,6 +85,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('股票 AI 分析'), findsOneWidget);
+    expect(find.textContaining('最後更新'), findsWidgets);
     expect(find.text('美股'), findsWidgets);
     await tester.scrollUntilVisible(find.text('台股'), 300, scrollable: find.byType(Scrollable).first);
     expect(find.text('台股'), findsWidgets);

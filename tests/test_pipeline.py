@@ -19,6 +19,26 @@ def test_end_to_end_demo(cfg, tmp_path):
     assert len(latest["themes"]) == len(cfg.themes)
     assert len(latest["watchlist"]) == len(cfg.watchlist)
     assert latest["deep"]["providers"]["mock"]["predictions"]
+    # 最後更新時間：頂層與各區塊都要有，且與 generated_at 一致 / 有來源
+    assert latest["updated_at"] == latest["generated_at"]
+    assert latest["updated_at_tw"] == latest["generated_at_tw"]
+    assert latest["deep"]["updated_at"] == latest["deep"]["generated_at"]
+    for mkt in latest["markets"].values():
+        assert mkt["updated_at"] == max(s["date"] for s in mkt["indices"])
+        assert all(s["updated_at"] == s["date"] for s in mkt["indices"])
+    assert all(s["updated_at"] == s["date"] for s in latest["watchlist"])
+    assert all(s["updated_at"] == s["date"] for s in latest["macro"])
+    # 主題 updated_at = 最新一則相關新聞時間；沒有相關新聞時為 None（不可退回產生時間）
+    for t in latest["themes"]:
+        assert t["updated_at"] is None or isinstance(t["updated_at"], str)
+        if t["news_24h"] > 0:
+            assert t["updated_at"], t["id"]
+        if t["updated_at"] is None:
+            assert t["news_24h"] == 0, t["id"]
+    assert all(s["updated_at"] == s["date"] for t in latest["themes"] for s in t["stocks"])
+    assert all(k["updated_at"] == latest["updated_at"] for k in latest["keywords"])
+    history = json.loads((tmp_path / "public" / "history.json").read_text())
+    assert history["updated_at"] == history["generated_at"]
     # 第二次執行：同樣的新聞不會重複分析
     res2 = run_hourly(cfg, st, demo=True)
     assert res2["news_new"] == 0 and res2["events_24h"] == res["events_24h"]

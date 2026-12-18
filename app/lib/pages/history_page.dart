@@ -87,6 +87,14 @@ class _EventListState extends State<_EventList> {
           child: const Text('目前為示範資料：事件是真實的，但漲跌數字是模擬的', style: TextStyle(fontSize: 12)),
         ),
       Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: Row(children: [
+          const Text('事件庫', style: TextStyle(fontSize: 12, color: Colors.grey)),
+          const SizedBox(width: 6),
+          UpdatedAtText(h.updatedAt),
+        ]),
+      ),
+      Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
         child: TextField(
           decoration: const InputDecoration(

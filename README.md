@@ -69,6 +69,10 @@ pytest                                  # 測試
 
 結果會寫到 `public/latest.json`、`public/history.json`。
 
+`latest.json` 的每個區塊都帶 `updated_at`（最後更新時間）：頂層與深度分析是產生時間，
+大盤 / 自選股 / 總經是股價的交易日期，主題是最新相關新聞的發布時間。
+App 每張卡片會顯示這個時間；改格式時請同步更新 `app/lib/models.dart` 並通知另一方。
+
 ## 安裝 App
 
 1. 打開 GitHub 上這個 repo 的 **Releases**，下載最新的 `stock-ai-xx.apk`

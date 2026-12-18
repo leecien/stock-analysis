@@ -8,8 +8,19 @@ double? jd(dynamic v) => v is num ? v.toDouble() : (v is String ? double.tryPars
 int ji(dynamic v, [int d = 0]) => v is num ? v.toInt() : d;
 List<String> jls(dynamic v) => jl(v).map((e) => e.toString()).toList();
 
+/// 從一組 snapshot JSON 取最新日期（舊資料沒有 updated_at 時的退路）
+String maxSnapshotDate(dynamic v) {
+  var best = '';
+  for (final e in jl(v)) {
+    final m = jm(e);
+    final d = js(m['updated_at'], js(m['date']));
+    if (d.compareTo(best) > 0) best = d;
+  }
+  return best;
+}
+
 class Snapshot {
-  final String symbol, name, date, trend;
+  final String symbol, name, date, trend, updatedAt;
   final double? close, changePct, change5d, change20d, sma20, sma60, rsi, macdHist;
   final double trendScore;
   final List<double?> series;
@@ -19,6 +30,7 @@ class Snapshot {
       : symbol = js(j['symbol']),
         name = js(j['name'], js(j['symbol'])),
         date = js(j['date']),
+        updatedAt = js(j['updated_at'], js(j['date'])),
         trend = js(j['trend']),
         close = jd(j['close']),
         changePct = jd(j['change_pct']),
@@ -45,7 +57,7 @@ class Consensus {
 }
 
 class MarketView {
-  final String name, stance, stanceZh, summary;
+  final String name, stance, stanceZh, summary, updatedAt;
   final int confidence;
   final List<String> drivers, risks;
   final List<Snapshot> indices;
@@ -59,17 +71,19 @@ class MarketView {
         drivers = jls(j['drivers']),
         risks = jls(j['risks']),
         indices = jl(j['indices']).map((e) => Snapshot.fromJson(jm(e))).toList(),
+        updatedAt = js(j['updated_at'], maxSnapshotDate(j['indices'])),
         consensus = Consensus.maybe(j['consensus']);
 }
 
 class KeywordItem {
-  final String keyword;
+  final String keyword, updatedAt;
   final int count24h;
   final double baseline, ratio;
   final List<String> themes;
   final List<double> series;
   KeywordItem.fromJson(Map<String, dynamic> j)
       : keyword = js(j['keyword']),
+        updatedAt = js(j['updated_at']),
         count24h = ji(j['count_24h']),
         baseline = jd(j['baseline']) ?? 0,
         ratio = jd(j['ratio']) ?? 1,
@@ -78,19 +92,21 @@ class KeywordItem {
 }
 
 class ThemeStock {
-  final String symbol, name, trend;
+  final String symbol, name, trend, date, updatedAt;
   final double? close, changePct, change5d;
   ThemeStock.fromJson(Map<String, dynamic> j)
       : symbol = js(j['symbol']),
         name = js(j['name'], js(j['symbol'])),
         trend = js(j['trend']),
+        date = js(j['date']),
+        updatedAt = js(j['updated_at'], js(j['date'])),
         close = jd(j['close']),
         changePct = jd(j['change_pct']),
         change5d = jd(j['change_5d_pct']);
 }
 
 class ThemeItem {
-  final String id, name, stance, stanceZh, reason;
+  final String id, name, stance, stanceZh, reason, updatedAt;
   final int news24h;
   final double sentiment;
   final List<double?> sentimentDaily;
@@ -102,6 +118,7 @@ class ThemeItem {
         stance = js(j['stance'], 'neutral'),
         stanceZh = js(j['stance_zh'], '中性'),
         reason = js(j['reason']),
+        updatedAt = js(j['updated_at']),
         news24h = ji(j['news_24h']),
         sentiment = jd(j['sentiment']) ?? 0,
         sentimentDaily = jl(j['sentiment_daily']).map(jd).toList(),
@@ -123,6 +140,7 @@ class WatchItem {
         themes = jls(j['themes']),
         newsIds = jls(j['news']),
         consensus = Consensus.maybe(j['consensus']);
+  String get updatedAt => snap.updatedAt;
 }
 
 class NewsItem {
@@ -219,11 +237,12 @@ class DeepView {
 }
 
 class DeepReport {
-  final String generatedAt;
+  final String generatedAt, updatedAt;
   final List<DeepView> views;
   final Map<String, Consensus> consensus;
   DeepReport.fromJson(Map<String, dynamic> j)
       : generatedAt = js(j['generated_at']),
+        updatedAt = js(j['updated_at'], js(j['generated_at'])),
         views = jm(j['providers']).entries.map((e) => DeepView.fromJson(e.key, jm(e.value))).toList(),
         consensus = jm(j['consensus']).map((k, v) => MapEntry(k, Consensus.fromJson(jm(v))));
 }
@@ -252,7 +271,7 @@ class BudgetInfo {
 }
 
 class Latest {
-  final String generatedAt, generatedAtTw, session, headline, disclaimer, fastAi;
+  final String generatedAt, generatedAtTw, updatedAt, updatedAtTw, session, headline, disclaimer, fastAi;
   final bool demoPrices, demoNews;
   final List<String> deepAi;
   final MarketView us, tw;
@@ -271,6 +290,8 @@ class Latest {
   Latest.fromJson(Map<String, dynamic> j)
       : generatedAt = js(j['generated_at']),
         generatedAtTw = js(j['generated_at_tw']),
+        updatedAt = js(j['updated_at'], js(j['generated_at'])),
+        updatedAtTw = js(j['updated_at_tw'], js(j['generated_at_tw'])),
         session = js(j['session']),
         headline = js(j['headline']),
         disclaimer = js(j['disclaimer']),
@@ -383,7 +404,7 @@ class Drawdown {
 
 class HistoryData {
   final bool demo;
-  final String generatedAt, annotatedBy;
+  final String generatedAt, updatedAt, annotatedBy;
   final List<int> forwardDays;
   final List<HistoryEvent> events;
   final List<CategoryStat> stats;
@@ -392,6 +413,7 @@ class HistoryData {
   HistoryData.fromJson(Map<String, dynamic> j)
       : demo = j['demo_data'] == true,
         generatedAt = js(j['generated_at']),
+        updatedAt = js(j['updated_at'], js(j['generated_at'])),
         annotatedBy = js(j['annotated_by']),
         forwardDays = jl(j['forward_days']).map((e) => ji(e)).toList(),
         events = jl(j['events']).map((e) => HistoryEvent.fromJson(jm(e))).toList(),

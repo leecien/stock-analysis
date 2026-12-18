@@ -14,10 +14,14 @@ class AccuracyPage extends StatelessWidget {
       appBar: AppBar(title: const Text('準確率與花費')),
       body: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
         const SectionTitle('AI 預測準確率'),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: Text('每次深度分析都會預測 5 個交易日後的方向（漲 / 跌 / 持平 ±1%），到期後自動比對實際結果。',
-              style: TextStyle(fontSize: 12, color: Colors.grey)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('每次深度分析都會預測 5 個交易日後的方向（漲 / 跌 / 持平 ±1%），到期後自動比對實際結果。',
+                style: TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 4),
+            UpdatedAtText(l.deep?.updatedAt ?? l.updatedAt),
+          ]),
         ),
         for (final a in l.accuracy)
           Card(

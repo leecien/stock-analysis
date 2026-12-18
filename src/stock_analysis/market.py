@@ -40,10 +40,13 @@ def snapshot(symbol: str, name: str, df: pd.DataFrame, series_len: int = 60) -> 
             score -= 0.5  # 過熱
         elif rv < 25:
             score += 0.5  # 超賣
+    last_date = close.index[-1].strftime("%Y-%m-%d")
     return {
         "symbol": symbol,
         "name": name,
-        "date": close.index[-1].strftime("%Y-%m-%d"),
+        "date": last_date,
+        # 最後更新時間：股價資料的交易日期（App 卡片顯示用；date 保留相容舊版）
+        "updated_at": last_date,
         "close": _r(last, 4 if last < 10 else 2),
         "change_pct": _pct(close, 1),
         "change_5d_pct": _pct(close, 5),

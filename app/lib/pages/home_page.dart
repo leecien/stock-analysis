@@ -19,7 +19,7 @@ class HomePage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Text(
-                '更新：${l.generatedAtTw}（${timeAgo(l.generatedAt)}）· ${l.session} · ${providerZh[l.fastAi] ?? l.fastAi}',
+                '最後更新：${l.updatedAtTw}（${timeAgo(l.updatedAt)}）· ${l.session} · ${providerZh[l.fastAi] ?? l.fastAi}',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
@@ -36,7 +36,7 @@ class HomePage extends StatelessWidget {
             if (l.macro.isNotEmpty) ...[
               const SectionTitle('總經指標'),
               SizedBox(
-                height: 64,
+                height: 88,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -56,6 +56,7 @@ class HomePage extends StatelessWidget {
                                 const SizedBox(width: 6),
                                 ChangeText(m.changePct, fontSize: 12),
                               ]),
+                              UpdatedAtText(m.updatedAt, fontSize: 10),
                             ],
                           ),
                         ),
@@ -94,7 +95,7 @@ class HomePage extends StatelessWidget {
                 title: Text(l.deep == null ? '尚未產生' : '多家 AI 觀點比較'),
                 subtitle: Text(l.deep == null
                     ? '每天 08:00、22:00 自動執行'
-                    : '${l.deep!.views.map((v) => providerZh[v.provider] ?? v.provider).join('、')} · ${timeAgo(l.deep!.generatedAt)}'),
+                    : '${l.deep!.views.map((v) => providerZh[v.provider] ?? v.provider).join('、')} · ${fmtUpdatedAt(l.deep!.updatedAt)}'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: l.deep == null
                     ? null
@@ -125,6 +126,8 @@ class HomePage extends StatelessWidget {
         '${providerZh[a.name] ?? a.name} ${a.accuracy == null ? '累積中' : '${(a.accuracy! * 100).toStringAsFixed(0)}%'}',
     ];
     parts.add('本月花費 NT\$${l.budget.spentTwd.toStringAsFixed(0)} / ${l.budget.limitTwd.toStringAsFixed(0)}');
+    final updated = fmtUpdatedAt(l.updatedAt);
+    if (updated.isNotEmpty) parts.add(updated);
     return parts.join(' · ');
   }
 }
@@ -178,6 +181,8 @@ class MarketCard extends StatelessWidget {
                 ],
               ),
             ),
+          const SizedBox(height: 6),
+          UpdatedAtText(m.updatedAt),
           if (m.consensus != null && m.consensus!.votes.length > 1) ...[
             const SizedBox(height: 6),
             Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [

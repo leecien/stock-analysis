@@ -20,7 +20,7 @@ class DeepPage extends StatelessWidget {
       length: d.views.length,
       child: Scaffold(
         appBar: AppBar(
-          title: Text('深度分析 · ${timeAgo(d.generatedAt)}'),
+          title: Text('深度分析 · ${timeAgo(d.updatedAt)}'),
           bottom: TabBar(
             isScrollable: d.views.length > 3,
             tabs: [for (final v in d.views) Tab(text: providerZh[v.provider] ?? v.provider)],
@@ -40,7 +40,11 @@ class _View extends StatelessWidget {
   Widget build(BuildContext context) => ListView(padding: const EdgeInsets.only(bottom: 24), children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-          child: Text('模型：${v.model}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('模型：${v.model}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 2),
+            UpdatedAtText(d.updatedAt),
+          ]),
         ),
         if (v.headline.isNotEmpty)
           Padding(

@@ -57,6 +57,39 @@ String timeAgo(String isoStr) {
 
 String symName(String s) => indexNames[s] ?? s;
 
+/// 把 updated_at 格式化成卡片上的一行小字。
+/// 日期型（2026-12-18）顯示「資料日期」；時間型顯示「最後更新：月/日 時:分（多久前）」。
+String fmtUpdatedAt(String isoStr) {
+  if (isoStr.isEmpty) return '';
+  final t = DateTime.tryParse(isoStr);
+  if (t == null) return '';
+  final isDateOnly = !isoStr.contains('T');
+  if (isDateOnly) return '資料日期：$isoStr';
+  final l = t.toLocal();
+  final mm = l.month.toString().padLeft(2, '0');
+  final dd = l.day.toString().padLeft(2, '0');
+  final hh = l.hour.toString().padLeft(2, '0');
+  final mi = l.minute.toString().padLeft(2, '0');
+  final ago = timeAgo(isoStr);
+  return '最後更新：$mm/$dd $hh:$mi${ago.isEmpty ? '' : '（$ago）'}';
+}
+
+/// 卡片右下角 / 標題下方的最後更新時間小字；沒有時間時顯示 emptyText（未給則不顯示）
+class UpdatedAtText extends StatelessWidget {
+  final String updatedAt;
+  final double fontSize;
+  final String? emptyText;
+  const UpdatedAtText(this.updatedAt, {super.key, this.fontSize = 11, this.emptyText});
+  @override
+  Widget build(BuildContext context) {
+    final formatted = fmtUpdatedAt(updatedAt);
+    final text = formatted.isNotEmpty ? formatted : (emptyText ?? '');
+    if (text.isEmpty) return const SizedBox.shrink();
+    return Text(text,
+        style: TextStyle(fontSize: fontSize, color: Theme.of(context).colorScheme.onSurfaceVariant));
+  }
+}
+
 Future<void> openUrl(String url) async {
   final u = Uri.tryParse(url);
   if (u == null || !u.hasScheme || url.contains('example.com')) return;
