@@ -156,6 +156,38 @@ void reliabilityTests() {
       expect(second.body, goodBody);
     });
 
+    test('Token 讀取失敗時 fetchRemote 拋出 Token 例外、不退成匿名請求', () async {
+      final s = AppSettings(source: DataSource.github, ghTokenLoadFailed: true);
+      await expectLater(
+        DataService.fetchRemote(s, 'latest'),
+        throwsA(predicate((e) => '$e'.contains('Token'))),
+      );
+    });
+
+    test('曾設定 Token 但讀不到時 ghTokenLoadFailed=true', () async {
+      // 測試環境安全儲存 plugin 不可用會拋例外（程式碼已 catch），且無 legacy Token 可遷移
+      SharedPreferences.setMockInitialValues({'ghTokenConfigured': true});
+      final s = await AppSettings.load();
+      expect(s.ghToken, isEmpty);
+      expect(s.ghTokenLoadFailed, isTrue);
+    });
+
+    test('未設定過 Token 時 ghTokenLoadFailed=false（公開 repo 可匿名）', () async {
+      SharedPreferences.setMockInitialValues({});
+      final s = await AppSettings.load();
+      expect(s.ghToken, isEmpty);
+      expect(s.ghTokenLoadFailed, isFalse);
+    });
+
+    test('legacy Token 遷移時補寫 ghTokenConfigured 且不算讀取失敗', () async {
+      SharedPreferences.setMockInitialValues({'ghToken': 'legacy-token'});
+      final s = await AppSettings.load();
+      expect(s.ghToken, 'legacy-token');
+      expect(s.ghTokenLoadFailed, isFalse);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('ghTokenConfigured'), isTrue);
+    });
+
     test('timeAgo 日期型用日曆日、未來時間顯示時刻', () {
       final today = DateTime.now();
       final iso = '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';

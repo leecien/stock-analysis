@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models.dart';
 import '../notifications.dart';
@@ -23,6 +24,9 @@ class _SettingsPageState extends State<SettingsPage> {
   String? _saveError;
   bool? _permGranted;
   String _version = '';
+  String? _bgLastSuccess;
+  String? _bgLastError;
+  String? _bgLastErrorAt;
 
   @override
   void initState() {
@@ -38,6 +42,7 @@ class _SettingsPageState extends State<SettingsPage> {
       notifyEnabled: cur.notifyEnabled,
       notifyLevel: cur.notifyLevel,
       upIsRed: cur.upIsRed,
+      ghTokenLoadFailed: cur.ghTokenLoadFailed,
     );
     owner = TextEditingController(text: s.ghOwner);
     repo = TextEditingController(text: s.ghRepo);
@@ -56,11 +61,32 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (_) {
       // 版本資訊讀不到不影響設定頁其他功能
     }
+    String? bgSuccess, bgError, bgErrorAt;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      bgSuccess = prefs.getString('bg_last_success');
+      bgError = prefs.getString('bg_last_error');
+      bgErrorAt = prefs.getString('bg_last_error_at');
+    } catch (_) {
+      // 背景檢查狀態讀不到不影響設定頁其他功能
+    }
     if (!mounted) return;
     setState(() {
       _permGranted = granted;
       _version = version;
+      _bgLastSuccess = bgSuccess;
+      _bgLastError = bgError;
+      _bgLastErrorAt = bgErrorAt;
     });
+  }
+
+  /// ISO 時間轉成本地「yyyy-MM-dd HH:mm」顯示；解析失敗就原樣顯示
+  String _fmtBgTime(String? iso) {
+    if (iso == null) return '';
+    final t = DateTime.tryParse(iso)?.toLocal();
+    if (t == null) return iso;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
   }
 
   @override
@@ -275,6 +301,18 @@ class _SettingsPageState extends State<SettingsPage> {
               onChanged: (v) => setState(() => s.notifyLevel = v ?? 'warning'),
             ),
           ]),
+        if (s.notifyEnabled) ...[
+          const SizedBox(height: 8),
+          Text(
+            '背景檢查最後成功：${_bgLastSuccess == null ? '尚無紀錄' : _fmtBgTime(_bgLastSuccess)}',
+            style: const TextStyle(fontSize: 13, color: Colors.grey),
+          ),
+          if (_bgLastError != null)
+            Text(
+              '背景檢查最後錯誤（${_fmtBgTime(_bgLastErrorAt)}）：$_bgLastError',
+              style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.error),
+            ),
+        ],
         const Divider(height: 36),
         const Text('顯示', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
         SwitchListTile(

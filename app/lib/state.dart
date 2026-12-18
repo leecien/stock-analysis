@@ -16,6 +16,10 @@ class AppSettings {
   String ghOwner, ghRepo, ghBranch, ghToken, customUrl, notifyLevel;
   bool notifyEnabled, upIsRed;
 
+  /// 曾設定過 Token，但這次讀不到（安全儲存讀取失敗或遺失）。
+  /// 為 true 時不可退成匿名請求，否則私人 repo 會 404 且背景通知默默停掉。
+  bool ghTokenLoadFailed;
+
   AppSettings({
     this.source = DataSource.demo,
     this.ghOwner = 'leecien',
@@ -26,14 +30,23 @@ class AppSettings {
     this.notifyEnabled = true,
     this.notifyLevel = 'warning',
     this.upIsRed = true,
+    this.ghTokenLoadFailed = false,
   });
 
   static const _secure = FlutterSecureStorage();
 
-  static Future<String> _loadToken(SharedPreferences p) async {
+  /// 讀取 Token：依序嘗試安全儲存、舊版 SharedPreferences 遷移。
+  /// `ghTokenConfigured` 記錄「使用者曾設定過 Token」：讀到非空 Token 時補寫 true
+  /// （遷移舊使用者）；曾設定過卻讀不到（安全儲存失敗或遺失）時 loadFailed=true，
+  /// 讓上層報錯而不是默默退成匿名請求。從未設定過（公開 repo）則 loadFailed=false。
+  static Future<({String token, bool loadFailed})> _loadToken(SharedPreferences p) async {
+    final configured = p.getBool('ghTokenConfigured') ?? false;
     try {
       final stored = await _secure.read(key: 'ghToken');
-      if (stored != null && stored.isNotEmpty) return stored;
+      if (stored != null && stored.isNotEmpty) {
+        if (!configured) await p.setBool('ghTokenConfigured', true);
+        return (token: stored, loadFailed: false);
+      }
     } catch (_) {
       // 安全儲存不可用時退回舊位置（背景 isolate 偶爾會失敗）
     }
@@ -43,19 +56,23 @@ class AppSettings {
         await _secure.write(key: 'ghToken', value: legacy);
         await p.remove('ghToken');
       } catch (_) {}
+      await p.setBool('ghTokenConfigured', true);
+      return (token: legacy, loadFailed: false);
     }
-    return legacy;
+    return (token: '', loadFailed: configured);
   }
 
   static Future<AppSettings> load() async {
     final p = await SharedPreferences.getInstance();
+    final token = await _loadToken(p);
     return AppSettings(
       source: DataSource.values.firstWhere((e) => e.name == p.getString('source'),
           orElse: () => DataSource.demo),
       ghOwner: p.getString('ghOwner') ?? 'leecien',
       ghRepo: p.getString('ghRepo') ?? 'stock-analysis',
       ghBranch: p.getString('ghBranch') ?? 'data',
-      ghToken: await _loadToken(p),
+      ghToken: token.token,
+      ghTokenLoadFailed: token.loadFailed,
       customUrl: p.getString('customUrl') ?? '',
       notifyEnabled: p.getBool('notifyEnabled') ?? true,
       notifyLevel: p.getString('notifyLevel') ?? 'warning',
@@ -79,6 +96,8 @@ class AppSettings {
     } catch (_) {
       await p.setString('ghToken', ghToken.trim());
     }
+    await p.setBool('ghTokenConfigured', ghToken.trim().isNotEmpty);
+    ghTokenLoadFailed = false; // 已依目前輸入重新儲存，記憶體狀態與持久狀態一致
     await p.setString('customUrl', customUrl.trim());
     await p.setBool('notifyEnabled', notifyEnabled);
     await p.setString('notifyLevel', notifyLevel);
@@ -116,6 +135,11 @@ class DataService {
     final headers = <String, String>{};
     if (s.source == DataSource.github) {
       if (s.ghToken.isEmpty) {
+        if (s.ghTokenLoadFailed) {
+          // 曾設定 Token 卻讀不到：不可退成匿名請求，否則私人 repo 404 且背景通知默默停掉。
+          // 拋錯讓前台顯示警告、背景檢查由 WorkManager 重試。
+          throw Exception('無法讀取已儲存的 GitHub Token（安全儲存讀取失敗），請開啟 App 重新儲存設定');
+        }
         // 公開 repo 走 raw CDN：免 Token，也避開 api.github.com 未授權 60 次/小時的限制
         uri = Uri.https('raw.githubusercontent.com',
             '/${s.ghOwner}/${s.ghRepo}/${s.ghBranch}/public/$name.json');

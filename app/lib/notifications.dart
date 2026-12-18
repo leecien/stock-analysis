@@ -56,7 +56,10 @@ Future<void> scheduleBackgroundCheck(AppSettings s) async {
   }
   // 設定沒變時用 keep，避免每次開 App 都重置每小時計時、把檢查一直往後推
   final prefs = await SharedPreferences.getInstance();
-  final sig = '${s.source.name}|${s.notifyLevel}|${s.ghOwner}/${s.ghRepo}@${s.ghBranch}|${s.customUrl}';
+  // Token 狀態（讀取失敗/匿名/有 Token）納入簽名：狀態改變時要更新排程，背景檢查才會以新狀態重試
+  final tokenState = s.ghToken.isNotEmpty ? 'token' : (s.ghTokenLoadFailed ? 'loadFailed' : 'anon');
+  final sig =
+      '${s.source.name}|${s.notifyLevel}|${s.ghOwner}/${s.ghRepo}@${s.ghBranch}|${s.customUrl}|$tokenState';
   final unchanged = prefs.getString('bg_schedule_sig') == sig;
   await Workmanager().registerPeriodicTask(
     _taskName,
@@ -81,7 +84,13 @@ void callbackDispatcher() {
       await initNotifications();
       await checkNewAlerts();
       return true;
-    } catch (_) {
+    } catch (e) {
+      // 記錄最後錯誤供設定頁顯示，避免背景失敗無聲無息
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('bg_last_error', '$e');
+        await prefs.setString('bg_last_error_at', DateTime.now().toIso8601String());
+      } catch (_) {}
       return false; // 暫時性失敗（網路等）交給 WorkManager 以 backoff 重試
     }
   });
@@ -124,5 +133,9 @@ Future<int> checkNewAlerts({bool notify = true}) async {
   // 只保留目前警示清單裡的 id（舊警示不會再出現，不需要無限累積）
   final currentIds = latest.alerts.map((a) => a.id).toSet();
   await prefs.setStringList('notified_ids', seen.intersection(currentIds).toList());
+  // 記錄背景檢查成功時間並清除舊錯誤，設定頁據此顯示狀態
+  await prefs.setString('bg_last_success', DateTime.now().toIso8601String());
+  await prefs.remove('bg_last_error');
+  await prefs.remove('bg_last_error_at');
   return sent;
 }
