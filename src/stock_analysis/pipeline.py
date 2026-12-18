@@ -200,7 +200,7 @@ def assemble_latest(cfg, index: ThemeIndex, *, now, report, deep_state, idx_snap
             "consensus": cons.get(key),
         }
 
-    # 每個主題的最後更新時間 = 最新一則相關新聞的發布時間（沒有新聞時用本次產生時間）
+    # 每個主題的最後更新時間 = 最新一則相關新聞的發布時間（沒有相關新聞時為 null，避免顯示「剛剛」誤導）
     theme_updated: dict[str, str] = {}
     for e in events:
         for tid in e.get("themes", []):
@@ -219,7 +219,7 @@ def assemble_latest(cfg, index: ThemeIndex, *, now, report, deep_state, idx_snap
             "news_24h": st.get("news_24h", 0), "sentiment": st.get("sentiment", 0.0),
             "sentiment_daily": st.get("daily", []), "drivers": t.get("drivers", []),
             "keywords": t.get("keywords", [])[:12],
-            "updated_at": theme_updated.get(tid, generated_at),
+            "updated_at": theme_updated.get(tid),
             "stocks": [
                 {k: theme_snaps[s].get(k) for k in ("symbol", "name", "close", "change_pct", "change_5d_pct", "trend", "date", "updated_at")}
                 for s in index.theme_symbols(tid) if s in theme_snaps

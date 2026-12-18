@@ -28,7 +28,13 @@ def test_end_to_end_demo(cfg, tmp_path):
         assert all(s["updated_at"] == s["date"] for s in mkt["indices"])
     assert all(s["updated_at"] == s["date"] for s in latest["watchlist"])
     assert all(s["updated_at"] == s["date"] for s in latest["macro"])
-    assert all(t["updated_at"] for t in latest["themes"])
+    # 主題 updated_at = 最新一則相關新聞時間；沒有相關新聞時為 None（不可退回產生時間）
+    for t in latest["themes"]:
+        assert t["updated_at"] is None or isinstance(t["updated_at"], str)
+        if t["news_24h"] > 0:
+            assert t["updated_at"], t["id"]
+        if t["updated_at"] is None:
+            assert t["news_24h"] == 0, t["id"]
     assert all(s["updated_at"] == s["date"] for t in latest["themes"] for s in t["stocks"])
     assert all(k["updated_at"] == latest["updated_at"] for k in latest["keywords"])
     history = json.loads((tmp_path / "public" / "history.json").read_text())

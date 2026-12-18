@@ -6,6 +6,11 @@ import '../widgets.dart';
 import 'common.dart';
 import 'news_page.dart';
 
+/// 主題沒有更新時間時要顯示的說明：近 24 小時沒有新聞、且 reason 還沒寫明時才補上，
+/// 避免與 reason 重複，也避免舊格式資料（updated_at 退回產生時間）被誤判。
+String? _noNewsText(ThemeItem t) =>
+    t.news24h == 0 && !t.reason.contains('沒有相關新聞') ? '近 24 小時沒有相關新聞' : null;
+
 class ThemesPage extends StatelessWidget {
   const ThemesPage({super.key});
   @override
@@ -68,7 +73,7 @@ class _ThemeTile extends StatelessWidget {
               Text(t.reason, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
             ],
             const SizedBox(height: 6),
-            UpdatedAtText(t.updatedAt),
+            UpdatedAtText(t.updatedAt, emptyText: _noNewsText(t)),
           ]),
         ),
       ),
@@ -98,7 +103,7 @@ class ThemeDetailPage extends StatelessWidget {
               ]),
               if (t.reason.isNotEmpty) ...[const SizedBox(height: 10), Text(t.reason)],
               const SizedBox(height: 8),
-              UpdatedAtText(t.updatedAt),
+              UpdatedAtText(t.updatedAt, emptyText: _noNewsText(t)),
               if (daily.whereType<double>().length >= 2) ...[
                 const SizedBox(height: 14),
                 const Text('近 7 天新聞情緒', style: TextStyle(fontSize: 12, color: Colors.grey)),

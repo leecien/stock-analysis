@@ -74,14 +74,16 @@ String fmtUpdatedAt(String isoStr) {
   return '最後更新：$mm/$dd $hh:$mi${ago.isEmpty ? '' : '（$ago）'}';
 }
 
-/// 卡片右下角 / 標題下方的最後更新時間小字；沒有時間時不顯示
+/// 卡片右下角 / 標題下方的最後更新時間小字；沒有時間時顯示 emptyText（未給則不顯示）
 class UpdatedAtText extends StatelessWidget {
   final String updatedAt;
   final double fontSize;
-  const UpdatedAtText(this.updatedAt, {super.key, this.fontSize = 11});
+  final String? emptyText;
+  const UpdatedAtText(this.updatedAt, {super.key, this.fontSize = 11, this.emptyText});
   @override
   Widget build(BuildContext context) {
-    final text = fmtUpdatedAt(updatedAt);
+    final formatted = fmtUpdatedAt(updatedAt);
+    final text = formatted.isNotEmpty ? formatted : (emptyText ?? '');
     if (text.isEmpty) return const SizedBox.shrink();
     return Text(text,
         style: TextStyle(fontSize: fontSize, color: Theme.of(context).colorScheme.onSurfaceVariant));
