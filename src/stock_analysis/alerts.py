@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime, timedelta
 
-from .timeutil import iso, parse_iso
+from .timeutil import iso, parse_iso, to_tw
 
 
 def _aid(*parts) -> str:
@@ -15,7 +16,7 @@ def _aid(*parts) -> str:
 def build_alerts(cfg, now: datetime, *, events, watchlist, indices, keywords, reports) -> list[dict]:
     a = cfg.get("alerts", {}) or {}
     out = []
-    day = now.strftime("%Y-%m-%d")
+    day = to_tw(now).strftime("%Y-%m-%d")  # 以台灣日期為界，避免清晨跨 UTC 午夜重複警示
 
     for e in events:
         if e.get("importance", 0) >= int(a.get("news_importance", 5)):
@@ -48,8 +49,10 @@ def build_alerts(cfg, now: datetime, *, events, watchlist, indices, keywords, re
             })
     for name, r in reports.items():
         for al in r.get("alerts", []):
+            # AI 每小時換說法會變新警示：用正規化標題（去標點空白取前 20 字）當去重鍵
+            norm_title = re.sub(r"[\W_]+", "", str(al.get("title", "")).lower())[:20]
             out.append({
-                "id": _aid("ai", name, al.get("title"), day), "level": al.get("level", "info"), "kind": "ai",
+                "id": _aid("ai", name, norm_title, day), "level": al.get("level", "info"), "kind": "ai",
                 "title": al.get("title", ""), "body": al.get("body", ""), "by": name,
             })
     for x in out:
@@ -60,10 +63,19 @@ def build_alerts(cfg, now: datetime, *, events, watchlist, indices, keywords, re
 def merge_alerts(state: dict, new: list[dict], now: datetime, keep_hours: int = 72) -> tuple[list[dict], list[dict]]:
     """合併到歷史警示；回傳 (全部近期警示, 這次新增的)。"""
     old = state.get("items", [])
-    seen = {x["id"] for x in old}
+    seen = {x["id"] for x in old if isinstance(x, dict) and x.get("id")}
     fresh = [x for x in new if x["id"] not in seen]
     cutoff = now - timedelta(hours=keep_hours)
-    items = [x for x in old + fresh if parse_iso(x["created_at"]) >= cutoff]
+
+    def _alive(x) -> bool:
+        if not isinstance(x, dict) or not x.get("id"):
+            return False
+        try:
+            return parse_iso(x["created_at"]) >= cutoff
+        except (KeyError, TypeError, ValueError):
+            return False  # 缺/壞 created_at 的舊警示直接丟棄，不讓合併崩潰
+
+    items = [x for x in old + fresh if _alive(x)]
     items.sort(key=lambda x: x["created_at"], reverse=True)
     state["items"] = items[:200]
     return state["items"], fresh

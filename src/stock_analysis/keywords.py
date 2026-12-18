@@ -6,7 +6,7 @@ import math
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-from .timeutil import hour_key
+from .timeutil import TW, hour_key, parse_iso
 
 KEEP_HOURS = 24 * 8
 
@@ -21,19 +21,30 @@ def _prune(buckets: dict, now: datetime) -> dict:
     return {k: v for k, v in buckets.items() if k >= cutoff}
 
 
+def _event_hour_key(e: dict, now: datetime) -> str:
+    """以新聞發布時間分桶（Actions 延遲執行時熱度曲線才不會整體偏移）。"""
+    pub = e.get("published")
+    if pub:
+        try:
+            return hour_key(parse_iso(pub))
+        except (TypeError, ValueError):
+            pass
+    return hour_key(now)
+
+
 def update_keyword_state(state: dict, now: datetime, events: list[dict]) -> dict:
-    """把這小時抽到的關鍵字加進統計。"""
-    hk = hour_key(now)
+    """把這批新聞的關鍵字依發布小時加進統計。"""
     hourly = state.get("hourly", {})
-    c = Counter(hourly.get(hk, {}))
     themes_of: dict = state.get("themes_of", {})
     for e in events:
+        hk = _event_hour_key(e, now)
+        c = Counter(hourly.get(hk, {}))
         for k in e.get("keywords", []):
             nk = _norm(k)
             c[nk] += 1
             if e.get("themes"):
                 themes_of[nk] = sorted(set(themes_of.get(nk, [])) | set(e["themes"][:3]))
-    hourly[hk] = dict(c)
+        hourly[hk] = dict(c)
     hourly = _prune(hourly, now)
     alive = {k for b in hourly.values() for k in b}
     return {"hourly": hourly, "themes_of": {k: v for k, v in themes_of.items() if k in alive}}
@@ -79,18 +90,17 @@ def keyword_heat(state: dict, now: datetime, top: int = 30) -> list[dict]:
 
 
 def update_theme_state(state: dict, now: datetime, events: list[dict]) -> dict:
-    """累積每個主題每小時的新聞數與情緒總和（依重要性加權）。"""
-    hk = hour_key(now)
+    """累積每個主題每小時的新聞數與情緒總和（依發布時間分桶、重要性加權）。"""
     hourly = state.get("hourly", {})
-    cur = hourly.get(hk, {})
     for e in events:
+        hk = _event_hour_key(e, now)
+        cur = hourly.setdefault(hk, {})
         w = float(e.get("importance", 2))
         for t in e.get("themes", []):
             s = cur.setdefault(t, {"n": 0, "w": 0.0, "s": 0.0})
             s["n"] += 1
             s["w"] += w
             s["s"] += w * float(e.get("sentiment", 0))
-    hourly[hk] = cur
     return {"hourly": _prune(hourly, now)}
 
 
@@ -100,10 +110,14 @@ def theme_sentiment(state: dict, now: datetime) -> dict[str, dict]:
     out: dict[str, dict] = defaultdict(lambda: {"news_24h": 0, "sentiment": 0.0, "daily": []})
     last24 = {hour_key(now - timedelta(hours=h)) for h in range(24)}
     acc = defaultdict(lambda: [0, 0.0, 0.0])
-    days = [(now - timedelta(days=d)).astimezone(timezone.utc).strftime("%Y-%m-%d") for d in range(6, -1, -1)]
+    # 每日走勢以台灣日期分組（App 的「7 天前/今天」標籤才對得上台灣日期）
+    days = [(now.astimezone(TW) - timedelta(days=d)).strftime("%Y-%m-%d") for d in range(6, -1, -1)]
     daily = defaultdict(lambda: {d: [0.0, 0.0] for d in days})
     for hk, bucket in hourly.items():
-        day = hk[:10]
+        try:
+            day = datetime.strptime(hk, "%Y-%m-%dT%H").replace(tzinfo=timezone.utc).astimezone(TW).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
         for t, s in bucket.items():
             if hk in last24:
                 a = acc[t]

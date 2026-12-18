@@ -28,17 +28,6 @@ def normalize_symbol(symbol: str) -> str:
     return symbol
 
 
-def fetch_history(symbol: str, period: str = "1y", interval: str = "1d") -> pd.DataFrame:
-    """抓取單一股票歷史股價。"""
-    import yfinance as yf
-
-    ticker = normalize_symbol(symbol)
-    df = yf.Ticker(ticker).history(period=period, interval=interval, auto_adjust=True)
-    if df.empty:
-        raise ValueError(f"找不到 {ticker} 的資料")
-    return _clean(df)
-
-
 def _clean(df: pd.DataFrame) -> pd.DataFrame:
     df = df[[c for c in FIELDS if c in df.columns]].copy()
     df = df.dropna(subset=["Close"])
@@ -92,14 +81,85 @@ def demo_history(symbol: str, days: int = 400, end: pd.Timestamp | None = None) 
     )
 
 
+CACHE_KEEP_BARS = 260  # 每檔快取保留約一年日線（SMA60/MACD 暖機綽綽有餘）
+
+
+def _df_to_cache(df: pd.DataFrame) -> dict:
+    df = df.tail(CACHE_KEEP_BARS)
+    out: dict = {"dates": [d.strftime("%Y-%m-%d") for d in df.index]}
+    for f in FIELDS:
+        if f not in df:
+            out[f] = []
+        elif f == "Volume":
+            out[f] = [None if pd.isna(v) else int(v) for v in df[f]]
+        else:
+            # OHLC 四捨五入到小數 4 位，縮小快取 JSON（data 分支每小時 commit，體積敏感）
+            out[f] = [None if pd.isna(v) else round(float(v), 4) for v in df[f]]
+    return out
+
+
+def _df_from_cache(entry: dict) -> pd.DataFrame | None:
+    try:
+        dates = entry["dates"]
+        if not dates:
+            return None
+        data = {f: entry.get(f) or [None] * len(dates) for f in FIELDS}
+        df = pd.DataFrame(data, index=pd.to_datetime(dates))
+        return _clean(df)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _merge_bars(old: pd.DataFrame | None, new: pd.DataFrame) -> pd.DataFrame:
+    if old is None or old.empty:
+        return new.tail(CACHE_KEEP_BARS)
+    merged = pd.concat([old, new])
+    return _clean(merged).tail(CACHE_KEEP_BARS)
+
+
+def _adjustment_mismatch(old: pd.DataFrame | None, new: pd.DataFrame | None) -> bool:
+    """偵測 yfinance auto_adjust 重新調整（除權息/分割）造成的價格基準不一致。
+
+    新抓的 7 天資料與快取重疊日期逐日比較 Close，相對差異 > 0.1% 視為基準已變。
+    排除 new 的最後一根（可能是盤中未完成 K 棒，價格本來就會變）。
+    """
+    if old is None or new is None or old.empty or len(new) < 2:
+        return False
+    if "Close" not in old.columns or "Close" not in new.columns:
+        return False
+    new_cmp = new.iloc[:-1]
+    overlap = old.index.intersection(new_cmp.index)
+    for d in overlap:
+        try:
+            o = float(old.at[d, "Close"])
+            n = float(new_cmp.at[d, "Close"])
+        except (TypeError, ValueError):
+            continue
+        if pd.isna(o) or pd.isna(n) or o == 0:
+            continue
+        if abs(n - o) / abs(o) > 0.001:
+            return True
+    return False
+
+
 def load_prices(
-    symbols: list[str], period: str = "1y", start: str | None = None, demo: bool = False
+    symbols: list[str], period: str = "1y", start: str | None = None, demo: bool = False,
+    store=None, fetcher=None,
 ) -> tuple[dict[str, pd.DataFrame], bool]:
-    """抓股價；demo=True 或網路抓不到時用示範資料。回傳 (資料, 是否為示範資料)。"""
+    """抓股價；demo=True 或網路抓不到時用示範資料。回傳 (資料, 是否為示範資料)。
+
+    store 有給且非 start 模式（每小時流程）時用價格快取：每檔存最近 260 根，
+    每小時只抓最近 7 天 append 合併，快取缺的代號才抓 280 天。
+    fetcher 可注入假抓取函式（測試用），簽名同 fetch_many。
+    """
     symbols = sorted({normalize_symbol(s) for s in symbols})
+    fetch = fetcher or fetch_many
     if not demo:
         try:
-            data = fetch_many(symbols, period=period, start=start)
+            if store is not None and not start:
+                data = _load_with_cache(symbols, store, fetch)
+            else:
+                data = fetch(symbols, period=period, start=start)
             if data:
                 missing = set(symbols) - set(data)
                 if missing:
@@ -112,3 +172,54 @@ def load_prices(
     if start:
         days = max(60, len(pd.bdate_range(start=start, end=pd.Timestamp.today())))
     return {s: demo_history(s, days=days) for s in symbols}, True
+
+
+def _load_with_cache(symbols: list[str], store, fetch) -> dict[str, pd.DataFrame]:
+    # 快取每檔一個 state 檔（prices_cache/<symbol>.json）：沒變的代號內容不變、
+    # 不產生新 blob，減緩 data 分支每小時 commit 的體積成長。
+    # 舊的單一 prices_cache 檔僅作遷移來源：每檔檔不存在時退回讀它。
+    legacy = store.load_state("prices_cache", {"symbols": {}})
+    legacy_entries = legacy.get("symbols", {}) if isinstance(legacy, dict) else {}
+    cached: dict[str, pd.DataFrame] = {}
+    for s in symbols:
+        entry = store.load_state(f"prices_cache/{s}", {"dates": []})
+        df = _df_from_cache(entry) if isinstance(entry, dict) and entry.get("dates") else None
+        if df is None and s in legacy_entries:
+            df = _df_from_cache(legacy_entries[s])
+        if df is not None and len(df) >= 30:
+            cached[s] = df
+    today = pd.Timestamp.today().normalize()
+    need_full = [s for s in symbols if s not in cached]
+    out: dict[str, pd.DataFrame] = {}
+    mismatch: list[str] = []
+    if cached:
+        fresh = fetch(sorted(cached), start=(today - pd.Timedelta(days=7)).strftime("%Y-%m-%d"))
+        for s, old in cached.items():
+            if s not in fresh:
+                out[s] = old
+            elif _adjustment_mismatch(old, fresh[s]):
+                # 價格基準已變（分割/除權息重新調整）：不可與舊快取合併，改完整重抓
+                mismatch.append(s)
+            else:
+                out[s] = _merge_bars(old, fresh[s])
+    full_needed = need_full + mismatch
+    if full_needed:
+        try:
+            full = fetch(full_needed, start=(today - pd.Timedelta(days=280)).strftime("%Y-%m-%d"))
+        except Exception as e:
+            log.warning("完整重抓失敗（%s）：%s", e, ", ".join(sorted(full_needed)))
+            full = {}
+        for s in full_needed:
+            if s in full:
+                out[s] = full[s].tail(CACHE_KEEP_BARS)
+            elif s in mismatch:
+                # 重抓失敗：保留舊快取（舊基準自我一致），不要合併出混合基準
+                log.warning("%s 價格基準不一致且重抓失敗，保留舊快取", s)
+                out[s] = cached[s]
+    if out:
+        for s, df in out.items():
+            store.save_state(f"prices_cache/{s}", _df_to_cache(df))
+        if legacy_entries:
+            # 每檔檔已寫入，清空舊單一檔完成遷移（避免之後誤讀舊基準）
+            store.save_state("prices_cache", {"symbols": {}})
+    return out

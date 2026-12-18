@@ -6,11 +6,33 @@ public/  ：給手機 App 讀取的結果（latest.json、history.json）
 
 from __future__ import annotations
 
+import copy
 import json
+import logging
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
+
+
+def _shape_ok(data: Any, default: Any) -> bool:
+    """形狀驗證：頂層型別要與 default 一致；dict 的每個鍵型別要與 default 對應鍵一致。"""
+    if isinstance(default, dict):
+        if not isinstance(data, dict):
+            return False
+        for k, dv in default.items():
+            if k in data and not isinstance(data[k], type(dv)):
+                # int/float 互通
+                if isinstance(dv, (int, float)) and isinstance(data[k], (int, float)):
+                    continue
+                return False
+        return True
+    if isinstance(default, list):
+        return isinstance(data, list)
+    return isinstance(data, type(default))
 
 
 class Store:
@@ -23,12 +45,28 @@ class Store:
     @staticmethod
     def _read(path: Path, default: Any) -> Any:
         if not path.exists():
-            return default
+            return copy.deepcopy(default)
         try:
             with open(path, encoding="utf-8") as f:
-                return json.load(f)
-        except (json.JSONDecodeError, OSError):
-            return default
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            Store._quarantine(path, f"JSON 損壞（{e}）")
+            return copy.deepcopy(default)
+        if not _shape_ok(data, default):
+            Store._quarantine(path, "形狀與預期不符")
+            return copy.deepcopy(default)
+        return data
+
+    @staticmethod
+    def _quarantine(path: Path, reason: str) -> None:
+        """壞檔改名隔離（保留證據、不讓它每小時重複崩潰或靜默重置預算）。"""
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+        dest = path.with_name(f"{path.stem}.corrupt-{ts}.json")
+        try:
+            os.replace(path, dest)
+            log.warning("state 檔案 %s %s，已隔離為 %s 並以預設值啟動", path.name, reason, dest.name)
+        except OSError as e:
+            log.warning("state 檔案 %s %s，但隔離失敗：%s", path.name, reason, e)
 
     @staticmethod
     def _write(path: Path, data: Any) -> None:

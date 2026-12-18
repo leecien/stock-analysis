@@ -56,8 +56,11 @@ class ClaudeProvider(AIProvider):
             cache_write_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0,
         )
         if resp.stop_reason == "refusal":
-            raise AIError("Claude 拒絕回答這次請求")
+            raise AIError("Claude 拒絕回答這次請求", usage=usage)
         if resp.stop_reason == "max_tokens":
-            raise AIError("Claude 回應超過長度上限")
+            raise AIError("Claude 回應超過長度上限", usage=usage)
         text = next((b.text for b in resp.content if b.type == "text"), "")
-        return parse_json_text(text), usage
+        try:
+            return parse_json_text(text), usage
+        except AIError as e:
+            raise AIError(str(e), usage=usage) from e

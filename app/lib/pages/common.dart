@@ -62,6 +62,8 @@ class ModeBanner extends StatelessWidget {
       if (st.settings.source == DataSource.demo) '目前顯示內建示範資料。到「設定」連接 GitHub 後會顯示真實分析',
       if (st.settings.source != DataSource.demo && (l.demoPrices || l.demoNews)) '後端目前使用示範的股價或新聞',
       if (st.settings.source != DataSource.demo && l.isMockAi) '尚未接上 AI 金鑰，目前是規則式（模擬 AI）分析',
+      if (l.missingSymbols.isNotEmpty) '部分股票資料缺失：${l.missingSymbols.join('、')}',
+      if (l.staleSymbols.isNotEmpty) '部分股票資料過期：${l.staleSymbols.join('、')}',
       if (st.warning != null) st.warning!,
     ];
     if (msgs.isEmpty) return const SizedBox.shrink();

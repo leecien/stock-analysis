@@ -273,6 +273,7 @@ class BudgetInfo {
 class Latest {
   final String generatedAt, generatedAtTw, updatedAt, updatedAtTw, session, headline, disclaimer, fastAi;
   final bool demoPrices, demoNews;
+  final List<String> missingSymbols, staleSymbols;
   final List<String> deepAi;
   final MarketView us, tw;
   final List<Snapshot> macro;
@@ -298,6 +299,8 @@ class Latest {
         fastAi = js(jm(j['mode'])['fast_ai'], 'mock'),
         demoPrices = jm(j['mode'])['demo_prices'] == true,
         demoNews = jm(j['mode'])['demo_news'] == true,
+        missingSymbols = jls(jm(j['mode'])['missing_symbols']),
+        staleSymbols = jls(jm(j['mode'])['stale_symbols']),
         deepAi = jls(jm(j['mode'])['deep_ai']),
         us = MarketView.fromJson(jm(jm(j['markets'])['us'])),
         tw = MarketView.fromJson(jm(jm(j['markets'])['tw'])),

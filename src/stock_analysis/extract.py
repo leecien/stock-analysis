@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 
-from .ai.base import AIError, AIProvider
+from .ai.base import AIError, AIProvider, coerce_float, coerce_int, coerce_str_list
 from .news import NewsItem
 from .themes import ThemeIndex
 
@@ -87,13 +87,22 @@ def system_prompt(index: ThemeIndex) -> str:
 """
 
 
-def ai_extract(provider: AIProvider, items: list[NewsItem], index: ThemeIndex, batch_size: int = 20):
-    """用 AI 抽取；回傳 (結果 dict list, usage list)。"""
+def ai_extract(provider: AIProvider, items: list[NewsItem], index: ThemeIndex, batch_size: int = 20,
+               on_usage=None, budget_ok=None):
+    """用 AI 抽取；回傳 (結果, usage list, 成功批次數)。
+
+    on_usage(usage)：每批完成（或失敗但已產生用量）時立即呼叫，讓呼叫端即時入帳。
+    budget_ok()：每批開始前檢查，回傳 False 就停止 AI、其餘改規則式。
+    """
     schema = extraction_schema(list(index.themes), list(index.macros))
     system = system_prompt(index)
-    results, usages = [], []
+    results, usages, ok_batches = [], [], 0
     for i in range(0, len(items), batch_size):
         batch = items[i : i + batch_size]
+        if budget_ok is not None and not budget_ok():
+            log.warning("預算已達上限，其餘新聞改用規則式抽取")
+            results.extend(rule_extract(batch, index))
+            continue
         payload = [{"id": n.id, "title": n.title, "summary": n.summary, "source": n.source} for n in batch]
         user = "請分析以下新聞：\n" + json.dumps(payload, ensure_ascii=False)
         try:
@@ -101,30 +110,44 @@ def ai_extract(provider: AIProvider, items: list[NewsItem], index: ThemeIndex, b
                 tier="fast", system=system, user=user, schema=schema, max_tokens=8000
             )
         except AIError as e:
+            if e.usage is not None:
+                usages.append(e.usage)
+                if on_usage:
+                    on_usage(e.usage)
             log.warning("%s 新聞抽取失敗，這批改用規則式：%s", provider.name, e)
             results.extend(rule_extract(batch, index))
             continue
         usages.append(usage)
-        by_id = {d.get("id"): d for d in data.get("items", [])}
+        if on_usage:
+            on_usage(usage)
+        ok_batches += 1
+        raw_items = data.get("items")
+        by_id = {}
+        if isinstance(raw_items, list):
+            by_id = {d.get("id"): d for d in raw_items if isinstance(d, dict)}
         for n in batch:
             d = by_id.get(n.id)
-            results.append(_merge(n, d, provider.name) if d else rule_extract([n], index)[0])
-    return results, usages
+            results.append(_merge(n, d, index, provider.name) if d else rule_extract([n], index)[0])
+    return results, usages, ok_batches
 
 
-def _merge(n: NewsItem, d: dict, by: str) -> dict:
+def _merge(n: NewsItem, d: dict, index: ThemeIndex, by: str) -> dict:
+    """把 AI 回傳合併進新聞。AI 回傳形狀不可信：型別轉換失敗用預設值、
+    白名單外的值降級、不存在的主題/代號過濾掉，單筆異常不拖垮整批。"""
     out = n.to_dict()
+    event_type = d.get("event_type") if d.get("event_type") in EVENT_TYPES else "other"
+    region = d.get("region") if d.get("region") in REGIONS else "other"
     out.update(
         {
-            "ai_summary": d.get("summary", ""),
-            "keywords": [k.strip() for k in d.get("keywords", []) if k.strip()][:8],
-            "event_type": d.get("event_type", "other"),
-            "sentiment": max(-1.0, min(1.0, float(d.get("sentiment", 0)))),
-            "importance": int(d.get("importance", 2)),
-            "themes": d.get("themes", []),
-            "macro_factors": d.get("macro_factors", []),
-            "tickers": d.get("tickers", []),
-            "region": d.get("region", "other"),
+            "ai_summary": str(d.get("summary") or ""),
+            "keywords": coerce_str_list(d.get("keywords")),
+            "event_type": event_type,
+            "sentiment": max(-1.0, min(1.0, coerce_float(d.get("sentiment"), 0.0))),
+            "importance": max(1, min(5, coerce_int(d.get("importance"), 2))),
+            "themes": [t for t in coerce_str_list(d.get("themes"), 6) if t in index.themes],
+            "macro_factors": [m for m in coerce_str_list(d.get("macro_factors"), 6) if m in index.macros],
+            "tickers": [t for t in coerce_str_list(d.get("tickers"), 6) if t in index.symbol_names],
+            "region": region,
             "analyzed_by": by,
         }
     )
@@ -148,14 +171,32 @@ _TYPE_HINTS = [
 ]
 
 
+def _count_hits(low: str, words: list[str]) -> int:
+    """計命中次數：英文用單字邊界（war 不命中 warning）；中文長詞優先、命中後移除避免巢狀重複計。"""
+    import re
+
+    hits = 0
+    rest = low
+    for w in sorted(words, key=len, reverse=True):
+        wl = w.lower()
+        if wl.isascii():
+            hits += len(re.findall(rf"\b{re.escape(wl)}\b", rest))
+        else:
+            c = rest.count(wl)
+            hits += c
+            if c:
+                rest = rest.replace(wl, " ")
+    return hits
+
+
 def rule_extract(items: list[NewsItem], index: ThemeIndex) -> list[dict]:
     out = []
     for n in items:
         text = f"{n.title} {n.summary}"
         m = index.match(text)
         low = text.lower()
-        pos = sum(low.count(w.lower()) for w in _POS)
-        neg = sum(low.count(w.lower()) for w in _NEG)
+        pos = _count_hits(low, _POS)
+        neg = _count_hits(low, _NEG)
         sentiment = 0.0 if pos == neg else round((pos - neg) / (pos + neg), 2)
 
         event_type = "other"
@@ -202,10 +243,13 @@ def rule_extract(items: list[NewsItem], index: ThemeIndex) -> list[dict]:
     return out
 
 
-def extract(provider: AIProvider, items: list[NewsItem], index: ThemeIndex, batch_size: int = 20):
-    if provider.is_mock:
-        return rule_extract(items, index), []
-    return ai_extract(provider, items, index, batch_size)
+def extract(provider: AIProvider, items: list[NewsItem], index: ThemeIndex, batch_size: int = 20,
+            on_usage=None, budget_ok=None):
+    """回傳 (結果, usages, ai_used)：ai_used 表示至少一批真的用了 AI（failover 判斷用）。"""
+    if provider.is_mock or not items:
+        return rule_extract(items, index), [], False
+    results, usages, ok = ai_extract(provider, items, index, batch_size, on_usage=on_usage, budget_ok=budget_ok)
+    return results, usages, ok > 0
 
 
 def relevance(n: NewsItem, index: ThemeIndex) -> int:

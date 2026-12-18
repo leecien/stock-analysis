@@ -24,8 +24,10 @@ def rsi(close: pd.Series, window: int = 14) -> pd.Series:
     avg_loss = loss.ewm(alpha=1 / window, min_periods=window, adjust=False).mean()
     rs = avg_gain / avg_loss
     out = 100 - 100 / (1 + rs)
-    # 只漲不跌時 avg_loss 為 0，RSI 應為 100
-    return out.where(avg_loss != 0, 100.0).where(avg_gain.notna())
+    # 只漲不跌 avg_loss=0 → 100；全平盤 gain=loss=0 → 50（中性）
+    out = out.where(avg_loss != 0, 100.0)
+    out = out.where(~((avg_loss == 0) & (avg_gain == 0)), 50.0)
+    return out.where(avg_gain.notna())
 
 
 def macd(close: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9) -> pd.DataFrame:

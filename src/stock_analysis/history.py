@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 from collections import defaultdict
 from datetime import date
 
@@ -26,7 +28,10 @@ US_BENCH, TW_BENCH = "^GSPC", "^TWII"
 
 
 def _r(x, n=2):
-    return None if x is None or pd.isna(x) else round(float(x), n)
+    if x is None or pd.isna(x):
+        return None
+    v = float(x)
+    return round(v, n) if math.isfinite(v) else None
 
 
 def pos_on_or_after(idx: pd.DatetimeIndex, d) -> int | None:
@@ -120,7 +125,10 @@ def stock_abnormal_moves(cfg, prices: dict[str, pd.DataFrame], symbol: str) -> l
     both = pd.concat([r, m], axis=1, keys=["r", "m"]).dropna()
     if len(both) < 100:
         return []
-    beta = both["r"].cov(both["m"]) / both["m"].var()
+    # beta 用事件日前 250 日 rolling（全樣本 beta 是 look-ahead：用未來資料判斷過去）
+    var_m = both["m"].rolling(250, min_periods=60).var().shift(1)
+    cov = both["r"].rolling(250, min_periods=60).cov(both["m"]).shift(1)
+    beta = cov / var_m
     abn = both["r"] - beta * both["m"]
     z = abn / abn.rolling(120, min_periods=60).std().shift(1)
     thr = float(cfg.get("history.stock_abnormal_z", 3.5))
@@ -185,6 +193,7 @@ def annotate(provider: AIProvider, records: list[dict], cache: dict, theme_ids: 
     if not todo or provider.is_mock:
         return
     system = ANNOTATION_SYSTEM + "\n可用的產業主題 id：" + ", ".join(theme_ids)
+    fails = 0
     for i in range(0, len(todo), 15):
         batch = todo[i : i + 15]
         user = "請標註以下日子的漲跌原因：\n" + json.dumps(
@@ -195,8 +204,15 @@ def annotate(provider: AIProvider, records: list[dict], cache: dict, theme_ids: 
                 tier="deep", system=system, user=user, schema=ANNOTATION_SCHEMA, max_tokens=8000
             )
         except AIError as e:
-            log.warning("歷史標註失敗：%s", e)
-            return
+            if e.usage is not None:
+                usages.append(e.usage)
+            fails += 1
+            log.warning("歷史標註第 %d 批失敗（連續 %d 次）：%s", i // 15 + 1, fails, e)
+            if fails >= 3:
+                log.warning("歷史標註連續失敗 3 批，停止本次標註")
+                return
+            continue
+        fails = 0
         usages.append(usage)
         for it in data.get("items", []):
             if it.get("key"):
@@ -376,12 +392,24 @@ def find_analogs(history: dict, event: dict, top: int = 3) -> list[dict]:
     for h in history.get("events", []):
         if h.get("confidence") == "none":
             continue
-        s = 0.0
+        theme_overlap = len(themes & set(h.get("themes", [])))
+        # 關鍵字用單字邊界比對（"ai" 不能命中 "said"）；中文維持子字串
+        title = h.get("title", "").lower()
+        kw_hits = 0
+        for k in kws:
+            kl = k.lower()
+            if kl.isascii():
+                if re.search(rf"\b{re.escape(kl)}\b", title):
+                    kw_hits += 1
+            elif kl in title:
+                kw_hits += 1
+        # 要求主題或關鍵字至少一項重疊：同類別單獨不夠（否則最近的同類事件就被當類比）
+        if theme_overlap == 0 and kw_hits == 0:
+            continue
+        s = theme_overlap * 2 + kw_hits
         if h.get("category") == cat:
-            s += 2
-        s += len(themes & set(h.get("themes", [])))
-        s += 0.5 * sum(1 for k in kws if k.lower() in h.get("title", "").lower())
-        if s >= 2:
+            s += 1
+        if s >= 1:
             scored.append((s, h))
     scored.sort(key=lambda x: (x[0], x[1]["date"]), reverse=True)
     return [
